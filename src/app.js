@@ -24,6 +24,8 @@ import reciclajeRouter from "./modules/reciclaje/routes.js";
 import reciclaje2Router from "./modules/reciclaje2/routes.js";
 import constructoraRouter from "./modules/constructora/routes.js";
 
+import archivosGestionRouter from './routes/descargaspublicas/admin.js';
+
 
 
 
@@ -77,6 +79,12 @@ app.use(
     express.static("/home/edwin/storage")
 );
 
+
+// ======================================================
+// DESCARGAS PUBLICAS - INDEPENDIENTE
+// ======================================================
+
+app.use('/', archivosGestionRouter);
 
 //locura reciclaje
 
