@@ -328,39 +328,23 @@ function prepareDirectPurchase(data, eventId) {
 
   });
 
-  let payment;
-
-  if (data.pago !== undefined && data.pago !== null) {
-
-    const item = requireObject(data.pago, "datos.pago");
-
-    if (!Number.isFinite(Number(item.monto)) || Number(item.monto) <= 0) throw httpError(400, "datos.pago.monto debe ser positivo.");
-
-    requireUuid(item.moneda_id, "datos.pago.moneda_id");
-
-    if (!Number.isFinite(Number(item.tipo_cambio)) || Number(item.tipo_cambio) <= 0) throw httpError(400, "datos.pago.tipo_cambio debe ser positivo.");
-
+  if (data.pagos !== undefined && data.pago !== undefined) throw httpError(400, 'Informar pago o pagos, no ambos.');
+  const multiple = data.pagos !== undefined;
+  if (multiple && !Array.isArray(data.pagos)) throw httpError(400, 'datos.pagos debe ser un array.');
+  const payments = (multiple ? data.pagos : data.pago == null ? [] : [data.pago]).map((raw, index) => {
+    const label = multiple ? `datos.pagos[${index}]` : 'datos.pago';
+    const item = requireObject(raw, label);
+    if (!Number.isFinite(Number(item.monto)) || Number(item.monto) <= 0) throw httpError(400, `${label}.monto debe ser positivo.`);
+    requireUuid(item.moneda_id, `${label}.moneda_id`);
+    requireUuid(item.forma_pago_id, `${label}.forma_pago_id`);
+    if (!Number.isFinite(Number(item.tipo_cambio)) || Number(item.tipo_cambio) <= 0) throw httpError(400, `${label}.tipo_cambio debe ser positivo.`);
     const humanPayment = { ...item };
-
     delete humanPayment.evento_id;
-
     delete humanPayment.origen_fondos;
-
     delete humanPayment.grupo_dinero_id;
-
     delete humanPayment.grupo_transporte_id;
-
-    payment = {
-
-      ...humanPayment,
-
-      origen_fondos: "caja",
-
-      evento_id: uuidFromKey(eventId, "reciclaje2:finalizar_compra_directa:pago"),
-
-    };
-
-  }
+    return { ...humanPayment, origen_fondos: 'caja', evento_id: uuidFromKey(eventId, multiple ? `reciclaje2:finalizar_compra_directa:pago:${index}` : 'reciclaje2:finalizar_compra_directa:pago') };
+  });
 
   const contract = { ...data };
 
@@ -374,7 +358,7 @@ function prepareDirectPurchase(data, eventId) {
 
     fisico: physical,
 
-    ...(payment ? { pago: payment } : {}),
+    ...(multiple ? { pagos: payments } : payments.length ? { pago: payments[0] } : {}),
 
     liquidacion_evento_id: uuidFromKey(eventId, "reciclaje2:finalizar_compra_directa:liquidacion"),
 
