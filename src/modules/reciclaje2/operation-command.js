@@ -10,7 +10,7 @@ export const OPERATION_ACTIONS = [
 
   "agregar_a_salida", "cancelar_operacion", "eliminar_operacion",
 
-  "cancelar_salida", "finalizar_salida", "finalizar_compra_directa",
+  "cancelar_salida", "finalizar_salida", "finalizar_compra_directa", "finalizar_venta_directa",
 
 ];
 
@@ -300,7 +300,9 @@ function prepareFinalization(data, eventId) {
 
 
 
-function prepareDirectPurchase(data, eventId) {
+function prepareDirectPurchase(data, eventId, action = "finalizar_compra_directa") {
+  const sale = action === "finalizar_venta_directa";
+  const direction = sale ? "salida" : "entrada";
 
   requireUuid(data.operacion_id, "datos.operacion_id");
 
@@ -320,11 +322,11 @@ function prepareDirectPurchase(data, eventId) {
 
     requireUuid(item.deposito_id, `datos.fisico[${index}].deposito_id`);
 
-    if (item.tipo !== undefined && item.tipo !== "entrada") throw httpError(400, "La compra directa sólo admite entradas.");
+    if (item.tipo !== undefined && item.tipo !== direction) throw httpError(400, "Tipo de movimiento incompatible con la operación directa.");
 
-    if (!Number.isFinite(Number(item.cantidad)) || Number(item.cantidad) <= 0) throw httpError(400, "La cantidad recibida debe ser positiva.");
+    if (!Number.isFinite(Number(item.cantidad)) || (sale ? Number(item.cantidad) >= 0 : Number(item.cantidad) <= 0)) throw httpError(400, "Signo físico incompatible con la operación directa.");
 
-    return { ...item, tipo: "entrada" };
+    return { ...item, tipo: direction };
 
   });
 
@@ -343,7 +345,7 @@ function prepareDirectPurchase(data, eventId) {
     delete humanPayment.origen_fondos;
     delete humanPayment.grupo_dinero_id;
     delete humanPayment.grupo_transporte_id;
-    return { ...humanPayment, origen_fondos: 'caja', evento_id: uuidFromKey(eventId, multiple ? `reciclaje2:finalizar_compra_directa:pago:${index}` : 'reciclaje2:finalizar_compra_directa:pago') };
+    return { ...humanPayment, origen_fondos: 'caja', evento_id: uuidFromKey(eventId, multiple ? `reciclaje2:${action}:pago:${index}` : `reciclaje2:${action}:pago`) };
   });
 
   const contract = { ...data };
@@ -360,7 +362,7 @@ function prepareDirectPurchase(data, eventId) {
 
     ...(multiple ? { pagos: payments } : payments.length ? { pago: payments[0] } : {}),
 
-    liquidacion_evento_id: uuidFromKey(eventId, "reciclaje2:finalizar_compra_directa:liquidacion"),
+    liquidacion_evento_id: uuidFromKey(eventId, `reciclaje2:${action}:liquidacion`),
 
   };
 
@@ -386,7 +388,7 @@ export function prepareOperationCommand(body, headerKey) {
 
   if (body.accion === "finalizar_salida") data = prepareFinalization(data, eventId);
 
-  if (body.accion === "finalizar_compra_directa") data = prepareDirectPurchase(data, eventId);
+  if (["finalizar_compra_directa", "finalizar_venta_directa"].includes(body.accion)) data = prepareDirectPurchase(data, eventId, body.accion);
 
   return { eventoId: eventId, accion: body.accion, datos: data, idempotencyKey: eventId };
 

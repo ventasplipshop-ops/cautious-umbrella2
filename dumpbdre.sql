@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict dyIQegttirjeG7yUoCUrVX3VRrE5KwAgEC7n7xuhOsawlo4b5bRqYFmmXLE9dz2
+\restrict lLr7Dl22b9GR7qNEtaNuc97yD7v8kwdXHsVKJtEedlkGcVAOALt1MUAEvTMoRob
 
 -- Dumped from database version 14.24 (Ubuntu 14.24-0ubuntu0.22.04.1)
 -- Dumped by pg_dump version 14.24 (Ubuntu 14.24-0ubuntu0.22.04.1)
@@ -312,6 +312,7 @@ CREATE FUNCTION reciclaje2.buscar_materiales(p_company_id uuid, p_busqueda text 
     SET search_path TO 'pg_catalog', 'reciclaje2'
     AS $$
  WITH base AS(SELECT m.id,m.codigo,m.nombre,m.unidad,m.precio_base,m.precio_mayorista,
+  CASE WHEN usd.material_id IS NULL THEN NULL ELSE jsonb_build_object('precio_minorista',usd.precio_minorista,'precio_mayorista',usd.precio_mayorista) END referencia_usd,
   ars.id precio_referencia_moneda_id,ars.codigo precio_referencia_moneda_codigo,ars.simbolo precio_referencia_moneda_simbolo,
   ars.id precio_mayorista_moneda_id,ars.codigo precio_mayorista_moneda_codigo,ars.simbolo precio_mayorista_moneda_simbolo,
   ps.precio precio_socio,ps.moneda_id precio_socio_moneda_id,pmon.codigo precio_socio_moneda_codigo,pmon.simbolo precio_socio_moneda_simbolo,
@@ -319,6 +320,7 @@ CREATE FUNCTION reciclaje2.buscar_materiales(p_company_id uuid, p_busqueda text 
   COALESCE(pmon.codigo,ars.codigo) precio_efectivo_moneda_codigo,COALESCE(pmon.simbolo,ars.simbolo) precio_efectivo_moneda_simbolo,
   CASE WHEN ps.id IS NULL THEN 'precio_referencia' ELSE 'precio_socio' END precio_efectivo_origen,
   m.imagen_url,m.compuesto,m.activo FROM reciclaje2.materiales m
+  LEFT JOIN reciclaje2.materiales_precios_usd usd ON usd.material_id=m.id
   LEFT JOIN reciclaje2.precios_socios ps ON ps.company_id=m.company_id AND ps.material_id=m.id AND ps.socio_id=p_socio_id
   LEFT JOIN reciclaje2.monedas pmon ON pmon.id=ps.moneda_id
   LEFT JOIN reciclaje2.monedas ars ON ars.codigo='ARS'
@@ -692,15 +694,15 @@ BEGIN
    t.id transportista_id,t.codigo transportista_codigo,t.nombre transportista_nombre,t.placa,t.telefono transportista_telefono,
    d.id deposito_id,d.codigo deposito_codigo,d.nombre deposito_nombre,COALESCE(x.operaciones,0) cantidad_operaciones,COALESCE(x.monto_previsto,0) monto_previsto,
    COALESCE(mp.montos,'[]'::jsonb) monto_previsto_por_moneda,
-   COALESCE(mc.materiales,'[]'::jsonb) materiales_consolidados,COALESCE(h.entregado,0) dinero_entregado,COALESCE(h.usado,0) compras_justificadas,
-   COALESCE(h.gastos,0) gastos,COALESCE(h.vueltos,0) vuelto_recibido,COALESCE(h.devuelto,0) devuelto,
+   COALESCE(mc.materiales,'[]'::jsonb) materiales_consolidados,CASE WHEN h.entrega_incompleta THEN NULL ELSE COALESCE(h.entregado,0) END dinero_entregado,COALESCE(h.usado,0) compras_justificadas,
+   COALESCE(h.gastos,0) gastos,COALESCE(h.vueltos,0) vuelto_recibido,CASE WHEN h.devolucion_incompleta THEN NULL ELSE COALESCE(h.devuelto,0) END devuelto,
    (pos.j->>'consolidado_base')::numeric pendiente,pos.j->'posicion_por_moneda' posicion_por_moneda,
    jsonb_build_object(
-     'entregado',COALESCE(h.entregado,0),'utilizado',COALESCE(h.usado,0),'compras',COALESCE(h.usado,0),
-     'gastos',COALESCE(h.gastos,0),'vuelto_recibido',COALESCE(h.vueltos,0),'devuelto',COALESCE(h.devuelto,0),
+     'entregado',CASE WHEN h.entrega_incompleta THEN NULL ELSE COALESCE(h.entregado,0) END,'utilizado',COALESCE(h.usado,0),'compras',COALESCE(h.usado,0),
+     'gastos',COALESCE(h.gastos,0),'vuelto_recibido',COALESCE(h.vueltos,0),'devuelto',CASE WHEN h.devolucion_incompleta THEN NULL ELSE COALESCE(h.devuelto,0) END,
      'pendiente',(pos.j->>'consolidado_base')::numeric,
      'posicion_por_moneda',pos.j->'posicion_por_moneda',
-     'consolidado_base',(pos.j->>'consolidado_base')::numeric
+     'valoracion_completa',(pos.j->>'valoracion_completa')::boolean,'consolidado_base',(pos.j->>'consolidado_base')::numeric
    ) dinero
   FROM reciclaje2.salidas_transporte st JOIN reciclaje2.transportistas t ON t.company_id=st.company_id AND t.id=st.transportista_id LEFT JOIN reciclaje2.depositos d ON d.company_id=st.company_id AND d.id=st.deposito_id
   LEFT JOIN LATERAL (SELECT count(*) operaciones,sum(o.monto) monto_previsto
@@ -710,9 +712,12 @@ BEGIN
    FROM (SELECT o.moneda_id,m.codigo,m.simbolo,sum(o.monto) monto FROM reciclaje2.salida_operaciones so JOIN reciclaje2.operaciones o ON o.company_id=so.company_id AND o.id=so.operacion_id JOIN reciclaje2.monedas m ON m.id=o.moneda_id WHERE so.company_id=st.company_id AND so.salida_id=st.id AND so.estado='activa' GROUP BY o.moneda_id,m.codigo,m.simbolo) z) mp ON true
   LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('material_id',z.material_id,'material_codigo',z.codigo,'material_nombre',z.nombre,'unidad',z.unidad,'cantidad',z.cantidad) ORDER BY z.nombre) materiales
    FROM (SELECT mt.id material_id,mt.codigo,mt.nombre,mt.unidad,sum(om.cantidad) cantidad FROM reciclaje2.salida_operaciones so2 JOIN reciclaje2.operacion_materiales om ON om.company_id=so2.company_id AND om.operacion_id=so2.operacion_id JOIN reciclaje2.materiales mt ON mt.company_id=om.company_id AND mt.id=om.material_id WHERE so2.company_id=st.company_id AND so2.salida_id=st.id AND so2.estado='activa' GROUP BY mt.id,mt.codigo,mt.nombre,mt.unidad) z) mc ON true
-  LEFT JOIN LATERAL (SELECT sum(hd.monto_base) FILTER(WHERE hd.tipo='entrega') entregado,
-   COALESCE(sum(hd.monto_base) FILTER(WHERE hd.tipo IN('justificacion_operacion','pago_fisico_operacion') AND (hd.tipo<>'pago_fisico_operacion' OR hd.origen_fondos='entrega')),0)+COALESCE(sum(round((hd.monto-hd.monto_pendiente)*hd.tipo_cambio,2)) FILTER(WHERE hd.tipo='liquidacion_operacion' AND hd.modelo_version=1 AND hd.impacto_caja IS NULL),0) usado,
-   sum(hd.monto_base) FILTER(WHERE hd.tipo='gasto' AND COALESCE(hd.origen_fondos,'entrega')='entrega') gastos,sum(hd.monto_base) FILTER(WHERE hd.tipo='vuelto_recibido') vueltos,sum(hd.monto_base) FILTER(WHERE hd.tipo='devolucion') devuelto
+  LEFT JOIN LATERAL (SELECT bool_or(hd.tipo='entrega' AND hd.monto_base IS NULL) entrega_incompleta, bool_or(hd.tipo='devolucion' AND hd.monto_base IS NULL) devolucion_incompleta, sum(hd.monto_base) FILTER(WHERE hd.tipo='entrega') entregado,
+   COALESCE(sum(hd.monto_base) FILTER(WHERE hd.tipo IN('justificacion_operacion','pago_fisico_operacion') AND (hd.tipo<>'pago_fisico_operacion' OR hd.origen_fondos='entrega')),0)
+    +COALESCE(sum(round((hd.monto-hd.monto_pendiente)*hd.tipo_cambio,2)) FILTER(WHERE hd.tipo='liquidacion_operacion' AND hd.modelo_version=1 AND hd.impacto_caja IS NULL),0) usado,
+   sum(hd.monto_base) FILTER(WHERE hd.tipo='gasto' AND COALESCE(hd.origen_fondos,'entrega')='entrega') gastos,
+   sum(hd.monto_base) FILTER(WHERE hd.tipo='vuelto_recibido') vueltos,
+   sum(hd.monto_base) FILTER(WHERE hd.tipo='devolucion') devuelto
    FROM reciclaje2.hechos_dinero hd WHERE hd.company_id=st.company_id AND hd.grupo_dinero_id=st.grupo_dinero_id) h ON true
   CROSS JOIN LATERAL (SELECT reciclaje2.obtener_posicion_fondos(st.company_id,st.grupo_dinero_id) j) pos
   WHERE st.company_id=p_company_id AND (p_estado IS NULL OR st.estado=p_estado) AND (p_transportista_id IS NULL OR st.transportista_id=p_transportista_id)
@@ -817,25 +822,34 @@ CREATE FUNCTION reciclaje2.obtener_posicion_fondos(p_company_id uuid, p_grupo_di
     AS $$
  WITH posiciones AS (
   SELECT h.moneda_id,m.codigo,m.nombre,m.simbolo,
-   sum(CASE WHEN h.tipo='entrega' THEN h.monto WHEN h.tipo='vuelto_recibido' THEN h.monto
+   sum(CASE
+    WHEN h.tipo='entrega' THEN h.monto WHEN h.tipo='vuelto_recibido' THEN h.monto
     WHEN h.tipo='pago_fisico_operacion' AND h.origen_fondos='entrega' THEN -h.monto
     WHEN h.tipo='gasto' AND COALESCE(h.origen_fondos,'entrega')='entrega' THEN -h.monto
     WHEN h.tipo='devolucion' THEN -h.monto WHEN h.tipo='justificacion_operacion' THEN -h.monto
     WHEN h.tipo='liquidacion_operacion' AND h.modelo_version=1 AND h.impacto_caja IS NULL THEN -(h.monto-h.monto_pendiente)
     WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_cargo_responsable' THEN -h.monto
     WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_favor_responsable' THEN h.monto ELSE 0 END) saldo,
-   sum(CASE WHEN h.tipo='entrega' THEN h.monto_base WHEN h.tipo='vuelto_recibido' THEN h.monto_base
+   CASE WHEN bool_and(h.monto_base IS NOT NULL) THEN sum(CASE
+    WHEN h.tipo='entrega' THEN h.monto_base WHEN h.tipo='vuelto_recibido' THEN h.monto_base
     WHEN h.tipo='pago_fisico_operacion' AND h.origen_fondos='entrega' THEN -h.monto_base
     WHEN h.tipo='gasto' AND COALESCE(h.origen_fondos,'entrega')='entrega' THEN -h.monto_base
     WHEN h.tipo='devolucion' THEN -h.monto_base WHEN h.tipo='justificacion_operacion' THEN -h.monto_base
     WHEN h.tipo='liquidacion_operacion' AND h.modelo_version=1 AND h.impacto_caja IS NULL THEN -round((h.monto-h.monto_pendiente)*h.tipo_cambio,2)
     WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_cargo_responsable' THEN -h.monto_base
-    WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_favor_responsable' THEN h.monto_base ELSE 0 END) equivalente_ars
+    WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_favor_responsable' THEN h.monto_base ELSE 0 END) ELSE NULL END equivalente_ars
   FROM reciclaje2.hechos_dinero h JOIN reciclaje2.monedas m ON m.id=h.moneda_id
-  WHERE h.company_id=p_company_id AND h.grupo_dinero_id=p_grupo_dinero_id GROUP BY h.moneda_id,m.codigo,m.nombre,m.simbolo),
- valuadas AS (SELECT posiciones.*,CASE WHEN saldo=0 THEN NULL
-  WHEN (saldo>0 AND equivalente_ars>0) OR (saldo<0 AND equivalente_ars<0) THEN equivalente_ars/NULLIF(saldo,0) ELSE NULL END tipo_cambio_efectivo FROM posiciones)
- SELECT jsonb_build_object('posicion_por_moneda',COALESCE(jsonb_agg(to_jsonb(valuadas) ORDER BY codigo),'[]'::jsonb),'consolidado_base',COALESCE(sum(equivalente_ars),0)) FROM valuadas;
+  WHERE h.company_id=p_company_id AND h.grupo_dinero_id=p_grupo_dinero_id
+  GROUP BY h.moneda_id,m.codigo,m.nombre,m.simbolo),
+ valuadas AS (
+  SELECT posiciones.*,CASE WHEN saldo=0 THEN NULL
+   WHEN (saldo>0 AND equivalente_ars>0) OR (saldo<0 AND equivalente_ars<0)
+    THEN equivalente_ars/NULLIF(saldo,0) ELSE NULL END tipo_cambio_efectivo
+  FROM posiciones)
+ SELECT jsonb_build_object(
+  'valoracion_completa',COALESCE(bool_and(equivalente_ars IS NOT NULL),true),
+  'posicion_por_moneda',COALESCE(jsonb_agg(to_jsonb(valuadas) ORDER BY codigo),'[]'::jsonb),
+  'consolidado_base',CASE WHEN bool_and(equivalente_ars IS NOT NULL) IS FALSE THEN NULL ELSE COALESCE(sum(equivalente_ars),0) END) FROM valuadas;
 $$;
 
 
@@ -853,10 +867,20 @@ DECLARE r jsonb; desde timestamptz; hasta timestamptz;
 BEGIN
  IF p_company_id IS NULL OR p_fecha IS NULL THEN RAISE EXCEPTION 'company_id y fecha son obligatorios' USING ERRCODE='22004'; END IF;
  desde:=p_fecha::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires'; hasta:=(p_fecha+1)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires';
- SELECT jsonb_build_object('fecha',p_fecha,'entregado',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='entrega'),0),
-  'compras',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo IN('justificacion_operacion','pago_fisico_operacion') AND (h.tipo<>'pago_fisico_operacion' OR h.origen_fondos='entrega')),0)+COALESCE(sum(round((h.monto-h.monto_pendiente)*h.tipo_cambio,2)) FILTER(WHERE h.tipo='liquidacion_operacion' AND h.modelo_version=1 AND h.impacto_caja IS NULL),0),
-  'gastos',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='gasto' AND COALESCE(h.origen_fondos,'entrega')='entrega'),0),'vuelto_recibido',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='vuelto_recibido'),0),'devuelto',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='devolucion'),0),
-  'pendiente',COALESCE(sum(CASE WHEN h.tipo IN('entrega','vuelto_recibido') THEN h.monto_base WHEN h.tipo IN('justificacion_operacion','devolucion') THEN -h.monto_base WHEN h.tipo='pago_fisico_operacion' AND h.origen_fondos='entrega' THEN -h.monto_base WHEN h.tipo='gasto' AND COALESCE(h.origen_fondos,'entrega')='entrega' THEN -h.monto_base WHEN h.tipo='liquidacion_operacion' AND h.modelo_version=1 AND h.impacto_caja IS NULL THEN -round((h.monto-h.monto_pendiente)*h.tipo_cambio,2) WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_cargo_responsable' THEN -h.monto_base WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_favor_responsable' THEN h.monto_base ELSE 0 END),0),
+ SELECT jsonb_build_object('fecha',p_fecha,
+  'entregado',CASE WHEN bool_or(h.tipo='entrega' AND h.monto_base IS NULL) THEN NULL ELSE COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='entrega'),0) END,
+  'compras',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo IN('justificacion_operacion','pago_fisico_operacion') AND (h.tipo<>'pago_fisico_operacion' OR h.origen_fondos='entrega')),0)
+    +COALESCE(sum(round((h.monto-h.monto_pendiente)*h.tipo_cambio,2)) FILTER(WHERE h.tipo='liquidacion_operacion' AND h.modelo_version=1 AND h.impacto_caja IS NULL),0),
+  'gastos',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='gasto' AND COALESCE(h.origen_fondos,'entrega')='entrega'),0),
+  'vuelto_recibido',COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='vuelto_recibido'),0),
+  'devuelto',CASE WHEN bool_or(h.tipo='devolucion' AND h.monto_base IS NULL) THEN NULL ELSE COALESCE(sum(h.monto_base) FILTER(WHERE h.tipo='devolucion'),0) END,
+  'pendiente',CASE WHEN bool_or(h.monto_base IS NULL) OR EXISTS(SELECT 1 FROM reciclaje2.hechos_dinero hx WHERE hx.company_id=p_company_id AND hx.monto_base IS NULL AND hx.grupo_dinero_id IN (SELECT hd.grupo_dinero_id FROM reciclaje2.hechos_dinero hd WHERE hd.company_id=p_company_id AND hd.created_at>=desde AND hd.created_at<hasta)) THEN NULL ELSE COALESCE(sum(CASE WHEN h.tipo IN('entrega','vuelto_recibido') THEN h.monto_base
+    WHEN h.tipo IN('justificacion_operacion','devolucion') THEN -h.monto_base
+    WHEN h.tipo='pago_fisico_operacion' AND h.origen_fondos='entrega' THEN -h.monto_base
+    WHEN h.tipo='gasto' AND COALESCE(h.origen_fondos,'entrega')='entrega' THEN -h.monto_base
+    WHEN h.tipo='liquidacion_operacion' AND h.modelo_version=1 AND h.impacto_caja IS NULL THEN -round((h.monto-h.monto_pendiente)*h.tipo_cambio,2)
+    WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_cargo_responsable' THEN -h.monto_base
+    WHEN h.tipo='diferencia' AND h.afecta_posicion_fisica IS TRUE AND h.sentido_diferencia='a_favor_responsable' THEN h.monto_base ELSE 0 END),0) END,
   'operaciones',jsonb_build_object('compras',COALESCE((SELECT count(*) FROM reciclaje2.operaciones o JOIN reciclaje2.tipos_operacion ti ON ti.id=o.tipo_operacion_id WHERE o.company_id=p_company_id AND o.eliminada=false AND ti.codigo='COMPRA' AND o.created_at>=desde AND o.created_at<hasta),0),'por_etapa',COALESCE((SELECT jsonb_object_agg(x.codigo,x.cantidad) FROM(SELECT e.codigo,count(*) cantidad FROM reciclaje2.operaciones o JOIN reciclaje2.etapas_operacion e ON e.id=o.etapa_operacion_id WHERE o.company_id=p_company_id AND o.eliminada=false GROUP BY e.codigo)x),'{}'::jsonb),'salidas_activas',(SELECT count(*) FROM reciclaje2.salidas_transporte st WHERE st.company_id=p_company_id AND st.estado='abierta')),
   'materiales_comprados',COALESCE((SELECT jsonb_agg(jsonb_build_object('material_id',x.id,'codigo',x.codigo,'nombre',x.nombre,'unidad',x.unidad,'cantidad',x.cantidad) ORDER BY x.nombre) FROM(SELECT mt.id,mt.codigo,mt.nombre,mt.unidad,sum(om.cantidad) cantidad FROM reciclaje2.operaciones o JOIN reciclaje2.tipos_operacion ti ON ti.id=o.tipo_operacion_id JOIN reciclaje2.operacion_materiales om ON om.company_id=o.company_id AND om.operacion_id=o.id JOIN reciclaje2.materiales mt ON mt.company_id=om.company_id AND mt.id=om.material_id WHERE o.company_id=p_company_id AND o.eliminada=false AND ti.codigo='COMPRA' AND o.created_at>=desde AND o.created_at<hasta GROUP BY mt.id,mt.codigo,mt.nombre,mt.unidad)x),'[]'::jsonb),
   'por_moneda',jsonb_build_object(
@@ -886,15 +910,15 @@ DECLARE r jsonb;
 BEGIN
  SELECT to_jsonb(st)||jsonb_build_object('transportista',jsonb_build_object('id',t.id,'codigo',t.codigo,'nombre',t.nombre,'placa',t.placa,'telefono',t.telefono),
   'deposito',CASE WHEN d.id IS NULL THEN NULL ELSE jsonb_build_object('id',d.id,'codigo',d.codigo,'nombre',d.nombre,'direccion',d.direccion) END,
-  'dinero',jsonb_build_object('entregado',COALESCE(h.entregado,0),'utilizado',COALESCE(h.usado,0),'compras',COALESCE(h.usado,0),
-   'gastos',COALESCE(h.gastos,0),'vuelto_recibido',COALESCE(h.vueltos,0),'devuelto',COALESCE(h.devuelto,0),
+  'dinero',jsonb_build_object('entregado',CASE WHEN h.entrega_incompleta THEN NULL ELSE COALESCE(h.entregado,0) END,'utilizado',COALESCE(h.usado,0),'compras',COALESCE(h.usado,0),
+   'gastos',COALESCE(h.gastos,0),'vuelto_recibido',COALESCE(h.vueltos,0),'devuelto',CASE WHEN h.devolucion_incompleta THEN NULL ELSE COALESCE(h.devuelto,0) END,
    'entregado_por_moneda',COALESCE(ep.entregas,'[]'::jsonb),'entregado_por_medio',COALESCE(epm.entregas,'[]'::jsonb),'gastos_detalle',COALESCE(h.gastos_detalle,'[]'::jsonb),
    'devoluciones_detalle',COALESCE(h.devoluciones_detalle,'[]'::jsonb),'diferencias_fisicas',COALESCE(h.diferencias_fisicas,'[]'::jsonb),
-   'pendiente',(pos.j->>'consolidado_base')::numeric,'posicion_por_moneda',pos.j->'posicion_por_moneda','consolidado_base',(pos.j->>'consolidado_base')::numeric,
+   'pendiente',(pos.j->>'consolidado_base')::numeric,'posicion_por_moneda',pos.j->'posicion_por_moneda','valoracion_completa',(pos.j->>'valoracion_completa')::boolean,'consolidado_base',(pos.j->>'consolidado_base')::numeric,
    'hechos',COALESCE(h.hechos,'[]'::jsonb)),
   'cargas',COALESCE(c.cargas,'[]'::jsonb),'materiales_consolidados',COALESCE(mc.materiales,'[]'::jsonb)) INTO r
  FROM reciclaje2.salidas_transporte st JOIN reciclaje2.transportistas t ON t.company_id=st.company_id AND t.id=st.transportista_id LEFT JOIN reciclaje2.depositos d ON d.company_id=st.company_id AND d.id=st.deposito_id
- LEFT JOIN LATERAL (SELECT sum(hd.monto_base) FILTER(WHERE hd.tipo='entrega') entregado,
+ LEFT JOIN LATERAL (SELECT bool_or(hd.tipo='entrega' AND hd.monto_base IS NULL) entrega_incompleta, bool_or(hd.tipo='devolucion' AND hd.monto_base IS NULL) devolucion_incompleta, sum(hd.monto_base) FILTER(WHERE hd.tipo='entrega') entregado,
   COALESCE(sum(hd.monto_base) FILTER(WHERE hd.tipo IN('justificacion_operacion','pago_fisico_operacion') AND (hd.tipo<>'pago_fisico_operacion' OR hd.origen_fondos='entrega')),0)
    +COALESCE(sum(round((hd.monto-hd.monto_pendiente)*hd.tipo_cambio,2)) FILTER(WHERE hd.tipo='liquidacion_operacion' AND hd.modelo_version=1 AND hd.impacto_caja IS NULL),0) usado,
   sum(hd.monto_base) FILTER(WHERE hd.tipo='gasto' AND COALESCE(hd.origen_fondos,'entrega')='entrega') gastos,
@@ -905,7 +929,7 @@ BEGIN
   jsonb_agg(to_jsonb(hd) ORDER BY hd.created_at,hd.id) FILTER(WHERE hd.tipo='diferencia' AND hd.afecta_posicion_fisica IS TRUE) diferencias_fisicas,
   jsonb_agg(to_jsonb(hd) ORDER BY hd.created_at,hd.id) hechos
  FROM reciclaje2.hechos_dinero hd WHERE hd.company_id=st.company_id AND hd.grupo_dinero_id=st.grupo_dinero_id) h ON true
- LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('moneda_id',z.moneda_id,'codigo',z.codigo,'simbolo',z.simbolo,'monto',z.monto,'monto_base',z.monto_base) ORDER BY z.codigo) entregas FROM (SELECT hd.moneda_id,m.codigo,m.simbolo,sum(hd.monto) monto,sum(hd.monto_base) monto_base FROM reciclaje2.hechos_dinero hd JOIN reciclaje2.monedas m ON m.id=hd.moneda_id WHERE hd.company_id=st.company_id AND hd.grupo_dinero_id=st.grupo_dinero_id AND hd.tipo='entrega' GROUP BY hd.moneda_id,m.codigo,m.simbolo) z) ep ON true
+ LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('moneda_id',z.moneda_id,'codigo',z.codigo,'simbolo',z.simbolo,'monto',z.monto,'monto_base',z.monto_base) ORDER BY z.codigo) entregas FROM (SELECT hd.moneda_id,m.codigo,m.simbolo,sum(hd.monto) monto,CASE WHEN bool_and(hd.monto_base IS NOT NULL) THEN sum(hd.monto_base) ELSE NULL END monto_base FROM reciclaje2.hechos_dinero hd JOIN reciclaje2.monedas m ON m.id=hd.moneda_id WHERE hd.company_id=st.company_id AND hd.grupo_dinero_id=st.grupo_dinero_id AND hd.tipo='entrega' GROUP BY hd.moneda_id,m.codigo,m.simbolo) z) ep ON true
  LEFT JOIN LATERAL (
   SELECT jsonb_agg(jsonb_build_object('moneda_id',z.moneda_id,'codigo',z.codigo,'simbolo',z.simbolo,
    'forma_pago_id',z.forma_pago_id,'forma_pago_codigo',z.forma_pago_codigo,'forma_pago_nombre',z.forma_pago_nombre,
@@ -916,7 +940,7 @@ BEGIN
     CASE WHEN rel.cantidad_movimientos=1 THEN rel.forma_pago_id ELSE NULL END forma_pago_id,
     CASE WHEN rel.cantidad_movimientos=1 THEN fp.codigo ELSE NULL END forma_pago_codigo,
     CASE WHEN rel.cantidad_movimientos=1 AND fp.id IS NOT NULL THEN fp.nombre ELSE 'Medio no registrado' END forma_pago_nombre,
-    bool_or(rel.cantidad_movimientos>1) relacion_ambigua,sum(hd.monto) monto,sum(hd.monto_base) monto_base
+    bool_or(rel.cantidad_movimientos>1) relacion_ambigua,sum(hd.monto) monto,CASE WHEN bool_and(hd.monto_base IS NOT NULL) THEN sum(hd.monto_base) ELSE NULL END monto_base
    FROM reciclaje2.hechos_dinero hd
    JOIN reciclaje2.monedas m ON m.id=hd.moneda_id
    LEFT JOIN LATERAL (
@@ -966,14 +990,14 @@ CREATE FUNCTION reciclaje2.obtener_valuacion_posicion_moneda(p_company_id uuid, 
    WHEN tipo='liquidacion_operacion' AND modelo_version=1 AND impacto_caja IS NULL THEN -(monto-monto_pendiente)
    WHEN tipo='diferencia' AND afecta_posicion_fisica IS TRUE AND sentido_diferencia='a_cargo_responsable' THEN -monto
    WHEN tipo='diferencia' AND afecta_posicion_fisica IS TRUE AND sentido_diferencia='a_favor_responsable' THEN monto ELSE 0 END),0) saldo,
-   COALESCE(sum(CASE
+   CASE WHEN COALESCE(bool_and(monto_base IS NOT NULL),true) THEN COALESCE(sum(CASE
    WHEN tipo='entrega' THEN monto_base WHEN tipo='vuelto_recibido' THEN monto_base
    WHEN tipo='pago_fisico_operacion' AND origen_fondos='entrega' THEN -monto_base
    WHEN tipo='gasto' AND COALESCE(origen_fondos,'entrega')='entrega' THEN -monto_base
    WHEN tipo='devolucion' THEN -monto_base WHEN tipo='justificacion_operacion' THEN -monto_base
    WHEN tipo='liquidacion_operacion' AND modelo_version=1 AND impacto_caja IS NULL THEN -round((monto-monto_pendiente)*tipo_cambio,2)
    WHEN tipo='diferencia' AND afecta_posicion_fisica IS TRUE AND sentido_diferencia='a_cargo_responsable' THEN -monto_base
-   WHEN tipo='diferencia' AND afecta_posicion_fisica IS TRUE AND sentido_diferencia='a_favor_responsable' THEN monto_base ELSE 0 END),0) valor_base
+   WHEN tipo='diferencia' AND afecta_posicion_fisica IS TRUE AND sentido_diferencia='a_favor_responsable' THEN monto_base ELSE 0 END),0) ELSE NULL END valor_base
   FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND grupo_dinero_id=p_grupo_dinero_id AND moneda_id=p_moneda_id)
  SELECT saldo,valor_base,CASE WHEN saldo=0 THEN NULL
   WHEN (saldo>0 AND valor_base>0) OR (saldo<0 AND valor_base<0) THEN valor_base/NULLIF(saldo,0) ELSE NULL END
@@ -1039,6 +1063,8 @@ DECLARE
     v_monto_pendiente numeric(14,2);
     v_monto_excedente numeric(14,2) := 0;
     v_motivo_excedente text;
+    v_reintento_responsable_tipo varchar(50);
+    v_reintento_responsable_id uuid;
     v_tipo_operacion_codigo varchar(50);
     v_finanza_tipo varchar(30);
     v_origen_fondos varchar(20);
@@ -1075,6 +1101,7 @@ BEGIN
            OR v_hecho.moneda_id IS DISTINCT FROM (p_datos->>'moneda_id')::uuid
            OR (NOT (p_datos ? 'grupo_dinero_id' AND
                     (p_accion='devolucion' OR (p_accion='diferencia' AND NOT (p_datos ? 'tipo_cambio'))))
+               AND NOT (v_hecho.modelo_version=3 AND (v_hecho.tipo IN ('entrega','devolucion') OR v_hecho.afecta_posicion_fisica IS TRUE))
                AND v_hecho.tipo_cambio IS DISTINCT FROM (p_datos->>'tipo_cambio')::numeric)
            OR v_hecho.operacion_id IS DISTINCT FROM (p_datos->>'operacion_id')::uuid
            OR (p_accion<>'gasto_pendiente' AND v_hecho.finanza_id IS DISTINCT FROM (p_datos->>'finanza_id')::uuid)
@@ -1087,7 +1114,7 @@ BEGIN
            OR (COALESCE((p_datos->>'modelo_version')::smallint,1)=1
                AND v_hecho.monto_pendiente IS DISTINCT FROM (p_datos->>'monto_pendiente')::numeric)
            OR (p_datos ? 'origen_fondos' AND v_hecho.origen_fondos IS DISTINCT FROM p_datos->>'origen_fondos')
-           OR (p_datos ? 'modelo_version' AND v_hecho.modelo_version IS DISTINCT FROM (p_datos->>'modelo_version')::smallint)
+           OR (p_datos ? 'modelo_version' AND v_hecho.modelo_version<>3 AND v_hecho.modelo_version IS DISTINCT FROM (p_datos->>'modelo_version')::smallint)
            OR (p_datos ? 'sentido_diferencia'
                AND v_hecho.sentido_diferencia IS DISTINCT FROM p_datos->>'sentido_diferencia')
            OR (p_accion='liquidacion_operacion'
@@ -1097,15 +1124,37 @@ BEGIN
         END IF;
         SELECT * INTO v_caja FROM reciclaje2.movimientos_caja
         WHERE company_id=p_company_id AND hecho_dinero_id=v_hecho.id;
+        IF v_hecho.modelo_version=3 AND (
+           (p_datos ? 'forma_pago_id' AND v_caja.forma_pago_id IS DISTINCT FROM (p_datos->>'forma_pago_id')::uuid)
+           OR (p_datos ? 'referencia' AND v_caja.referencia IS DISTINCT FROM p_datos->>'referencia')
+           OR (p_datos ? 'observaciones' AND v_hecho.observaciones IS DISTINCT FROM p_datos->>'observaciones')) THEN
+          RAISE EXCEPTION 'evento_id ya fue utilizado con datos diferentes' USING ERRCODE='23505'; END IF;
         SELECT * INTO v_finanza FROM reciclaje2.finanzas
         WHERE company_id=p_company_id
           AND (id=v_hecho.finanza_id OR hecho_dinero_id=v_hecho.id)
         ORDER BY (hecho_dinero_id=v_hecho.id) DESC
         LIMIT 1;
         IF p_accion='liquidacion_operacion' AND v_finanza.tipo='por_cobrar'
-           AND v_finanza.concepto='Excedente de pago de compra'
-           AND v_hecho.observaciones IS DISTINCT FROM NULLIF(btrim(p_datos->>'motivo_excedente'),'') THEN
-          RAISE EXCEPTION 'evento_id ya fue utilizado con un motivo de excedente diferente' USING ERRCODE='23505';
+           AND v_finanza.concepto='Excedente de pago de compra' THEN
+          v_reintento_responsable_tipo:=COALESCE(NULLIF(p_datos->>'responsable_tipo',''),'socio');
+          IF v_reintento_responsable_tipo='socio' THEN
+            SELECT socio_id INTO v_reintento_responsable_id FROM reciclaje2.operaciones
+            WHERE company_id=p_company_id AND id=v_hecho.operacion_id;
+          ELSIF v_reintento_responsable_tipo='transportista' THEN
+            v_reintento_responsable_id:=(p_datos->>'responsable_id')::uuid;
+          ELSIF v_reintento_responsable_tipo='otro' THEN
+            v_reintento_responsable_id:=NULL;
+          ELSE
+            RAISE EXCEPTION 'responsable de excedente no admitido en el reintento' USING ERRCODE='23505';
+          END IF;
+          IF v_hecho.observaciones IS DISTINCT FROM NULLIF(btrim(p_datos->>'motivo_excedente'),'')
+             OR v_hecho.responsable_tipo IS DISTINCT FROM v_reintento_responsable_tipo
+             OR v_hecho.responsable_id IS DISTINCT FROM v_reintento_responsable_id
+             OR (v_reintento_responsable_tipo='otro' AND (
+                  v_hecho.responsable_nombre IS DISTINCT FROM NULLIF(btrim(p_datos->>'responsable_nombre'),'')
+                  OR NULLIF(p_datos->>'responsable_id','') IS NOT NULL)) THEN
+            RAISE EXCEPTION 'evento_id ya fue utilizado con un responsable o motivo de excedente diferente' USING ERRCODE='23505';
+          END IF;
         END IF;
         RETURN jsonb_build_object('idempotente',true,'hecho',to_jsonb(v_hecho),
                                   'caja',to_jsonb(v_caja),'finanza',to_jsonb(v_finanza),
@@ -1139,7 +1188,7 @@ BEGIN
     v_origen_fondos := p_datos->>'origen_fondos';
     v_modelo_version := COALESCE((p_datos->>'modelo_version')::smallint,1);
 
-    IF v_monto IS NULL OR v_monto<=0 OR v_moneda_id IS NULL THEN
+    IF v_monto IS NULL OR v_monto<=0 OR v_monto::text IN ('NaN','Infinity','-Infinity') OR v_moneda_id IS NULL THEN
         RAISE EXCEPTION 'monto positivo y moneda_id son obligatorios' USING ERRCODE='23514';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM reciclaje2.monedas WHERE id=v_moneda_id) THEN
@@ -1184,35 +1233,29 @@ BEGIN
       v_afecta_posicion_fisica := v_grupo_dinero_id IS NOT NULL AND v_tipo_cambio IS NULL;
     END IF;
 
-    -- Una descarga/corrección ligada a custodia se valúa bajo lock con el
-    -- promedio contable de la posición remanente. Una cotización enviada por
-    -- el cliente no es autoridad en este contexto.
-    IF v_grupo_dinero_id IS NOT NULL
-       AND (p_accion='devolucion' OR (p_accion='diferencia' AND v_tipo_cambio IS NULL)) THEN
+    -- V3: custodia exclusivamente física. Las tasas recibidas por clientes
+    -- antiguos se aceptan en el contrato, pero no valoran nuevos traslados.
+    IF p_accion IN ('entrega','devolucion') OR v_afecta_posicion_fisica IS TRUE THEN
       PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_grupo_dinero_id::text,1));
-      SELECT saldo_fisico,valor_base_remanente,tipo_cambio_efectivo
-      INTO v_saldo_fisico,v_valor_base_remanente,v_tipo_cambio_efectivo
-      FROM reciclaje2.obtener_valuacion_posicion_moneda(p_company_id,v_grupo_dinero_id,v_moneda_id);
-      IF p_accion='devolucion' OR v_sentido_diferencia='a_cargo_responsable' THEN
-        IF v_saldo_fisico<=0 THEN RAISE EXCEPTION 'no existe saldo físico positivo en la moneda para descargar' USING ERRCODE='23514'; END IF;
-        IF v_valor_base_remanente<=0 OR v_tipo_cambio_efectivo IS NULL OR v_tipo_cambio_efectivo<=0 THEN
-          RAISE EXCEPTION 'posición física positiva con valuación base incoherente' USING ERRCODE='23514'; END IF;
-        IF v_monto>v_saldo_fisico THEN RAISE EXCEPTION 'el hecho excede el saldo físico disponible en su moneda' USING ERRCODE='23514'; END IF;
-      ELSE
-        IF v_saldo_fisico>=0 THEN RAISE EXCEPTION 'diferencia a favor requiere una posición física negativa' USING ERRCODE='23514'; END IF;
-        IF v_valor_base_remanente>=0 OR v_tipo_cambio_efectivo IS NULL OR v_tipo_cambio_efectivo<=0 THEN
-          RAISE EXCEPTION 'posición física negativa con valuación base incoherente' USING ERRCODE='23514'; END IF;
-        IF v_monto>abs(v_saldo_fisico) THEN RAISE EXCEPTION 'diferencia a favor no puede atravesar el saldo cero' USING ERRCODE='23514'; END IF;
+      IF EXISTS (SELECT 1 FROM reciclaje2.salidas_transporte
+                 WHERE company_id=p_company_id AND grupo_dinero_id=v_grupo_dinero_id AND estado<>'abierta') THEN
+        RAISE EXCEPTION 'la custodia del viaje ya está cerrada' USING ERRCODE='23514';
       END IF;
-      v_tipo_cambio:=round(v_tipo_cambio_efectivo,6);
-      v_monto_base:=CASE WHEN v_monto=abs(v_saldo_fisico) THEN abs(v_valor_base_remanente)
-                         ELSE round(v_monto*v_tipo_cambio,2) END;
-      IF abs(v_monto_base-round(v_monto*v_tipo_cambio,2))>0.01 THEN
-        RAISE EXCEPTION 'la precisión disponible no permite descargar exactamente la valuación remanente' USING ERRCODE='23514'; END IF;
-      v_tipo_cambio_id:=NULL;
+      SELECT COALESCE((x->>'saldo')::numeric,0) INTO v_saldo_fisico
+      FROM jsonb_array_elements(reciclaje2.obtener_posicion_fondos(p_company_id,v_grupo_dinero_id)->'posicion_por_moneda') x
+      WHERE (x->>'moneda_id')::uuid=v_moneda_id;
+      v_saldo_fisico:=COALESCE(v_saldo_fisico,0);
+      IF p_accion='devolucion' OR (v_afecta_posicion_fisica IS TRUE AND v_sentido_diferencia='a_cargo_responsable') THEN
+        IF v_saldo_fisico<=0 OR v_monto>v_saldo_fisico THEN
+          RAISE EXCEPTION 'el hecho excede el saldo físico disponible en su moneda' USING ERRCODE='23514'; END IF;
+      ELSIF v_afecta_posicion_fisica IS TRUE THEN
+        IF v_saldo_fisico>=0 OR v_monto>abs(v_saldo_fisico) THEN
+          RAISE EXCEPTION 'diferencia a favor excede la posición física negativa' USING ERRCODE='23514'; END IF;
+      END IF;
+      v_tipo_cambio:=NULL; v_monto_base:=NULL; v_tipo_cambio_id:=NULL; v_modelo_version:=3;
     ELSE
       IF v_tipo_cambio IS NULL OR v_tipo_cambio<=0 THEN
-        RAISE EXCEPTION 'tipo_cambio positivo es obligatorio para un hecho independiente' USING ERRCODE='23514'; END IF;
+        RAISE EXCEPTION 'tipo_cambio positivo es obligatorio para un hecho comercial' USING ERRCODE='23514'; END IF;
       v_monto_base:=round(v_monto*v_tipo_cambio,2);
     END IF;
     IF v_tipo_cambio_id IS NOT NULL THEN
@@ -1274,7 +1317,7 @@ BEGIN
             -- El hecho comercial conserva el total de compra y un pendiente no negativo.
             -- Los pagos físicos conservan el importe efectivamente entregado al proveedor.
             v_monto_liquidado:=v_operacion.monto;
-            v_responsable_tipo:='socio';
+            IF v_responsable_tipo='otro' THEN v_responsable_nombre:=NULLIF(btrim(v_responsable_nombre),''); END IF;
             v_observaciones:=v_motivo_excedente;
           END IF;
           v_monto_pendiente:=v_operacion.monto-v_monto_liquidado;
@@ -1343,44 +1386,29 @@ BEGIN
     ELSIF v_tipo_gasto_id IS NOT NULL THEN
         RAISE EXCEPTION 'tipo_gasto_id solo corresponde a gastos' USING ERRCODE='23514';
     END IF;
-    -- Bloqueo lógico de la rendición y control de fondos disponibles en ARS.
+    -- Bloqueo lógico de la rendición; la disponibilidad no depende de ARS.
     IF v_grupo_dinero_id IS NOT NULL THEN
         PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_grupo_dinero_id::text,1));
-        SELECT COALESCE(sum(monto_base) FILTER (WHERE tipo='entrega'),0)
-             - COALESCE(sum(monto_base) FILTER (WHERE tipo IN ('justificacion_operacion','gasto') AND impacto_caja IS NULL),0)
-             - COALESCE(sum(monto_base) FILTER (WHERE tipo='devolucion'),0)
-        INTO v_disponible_base
-        FROM reciclaje2.hechos_dinero
-        WHERE company_id=p_company_id AND grupo_dinero_id=v_grupo_dinero_id;
-        IF p_accion='justificacion_operacion'
-           OR (p_accion='gasto' AND COALESCE(p_datos->>'origen_fondos','entrega')='entrega') THEN
-            IF v_monto_base>v_disponible_base THEN
-                RAISE EXCEPTION 'el hecho excede el dinero disponible en la rendición' USING ERRCODE='23514';
-            END IF;
-        END IF;
+        IF (p_accion IN ('entrega','devolucion','justificacion_operacion')
+           OR (p_accion='diferencia' AND v_afecta_posicion_fisica IS TRUE)
+           OR (p_accion IN ('pago_fisico_operacion','gasto') AND COALESCE(v_origen_fondos,'entrega')='entrega')
+           OR (p_accion='liquidacion_operacion' AND v_modelo_version=1 AND v_origen_fondos='entrega'))
+           AND EXISTS(SELECT 1 FROM reciclaje2.salidas_transporte WHERE company_id=p_company_id
+             AND grupo_dinero_id=v_grupo_dinero_id AND estado<>'abierta') THEN
+          RAISE EXCEPTION 'la custodia del viaje ya está cerrada' USING ERRCODE='23514'; END IF;
     END IF;
 
-    -- V2: la custodia física se controla por moneda; equivalencias ARS de otras
-    -- monedas no habilitan una compensación silenciosa.
+    -- Disponibilidad de custodia exclusivamente física, también en contratos V1.
     IF v_grupo_dinero_id IS NOT NULL
        AND ((p_accion='pago_fisico_operacion' AND v_origen_fondos='entrega')
-            OR (p_accion='gasto' AND COALESCE(v_origen_fondos,'entrega')='entrega')) THEN
-      SELECT COALESCE(sum(CASE
-        WHEN tipo='entrega' THEN monto
-        WHEN tipo='vuelto_recibido' THEN monto
-        WHEN tipo='pago_fisico_operacion' AND origen_fondos='entrega' THEN -monto
-        WHEN tipo='gasto' AND COALESCE(origen_fondos,'entrega')='entrega' THEN -monto
-        WHEN tipo='devolucion' THEN -monto
-        WHEN tipo='justificacion_operacion' THEN -monto
-        WHEN tipo='liquidacion_operacion' AND modelo_version=1 AND impacto_caja IS NULL
-          THEN -(monto-monto_pendiente)
-        ELSE 0 END),0)
-      INTO v_disponible_base
-      FROM reciclaje2.hechos_dinero
-      WHERE company_id=p_company_id AND grupo_dinero_id=v_grupo_dinero_id AND moneda_id=v_moneda_id;
-      IF v_monto>v_disponible_base THEN
-        RAISE EXCEPTION 'el hecho excede los fondos físicos disponibles en su moneda' USING ERRCODE='23514';
-      END IF;
+            OR p_accion='justificacion_operacion'
+            OR (p_accion='gasto' AND COALESCE(v_origen_fondos,'entrega')='entrega')
+            OR (p_accion='liquidacion_operacion' AND v_modelo_version=1 AND COALESCE(v_origen_fondos,'caja')='entrega')) THEN
+      SELECT COALESCE((x->>'saldo')::numeric,0) INTO v_saldo_fisico
+      FROM jsonb_array_elements(reciclaje2.obtener_posicion_fondos(p_company_id,v_grupo_dinero_id)->'posicion_por_moneda') x
+      WHERE (x->>'moneda_id')::uuid=v_moneda_id;
+      IF (CASE WHEN p_accion='liquidacion_operacion' THEN v_monto_liquidado ELSE v_monto END)>COALESCE(v_saldo_fisico,0) THEN
+        RAISE EXCEPTION 'el hecho excede los fondos físicos disponibles en su moneda' USING ERRCODE='23514'; END IF;
     END IF;
 
     CASE p_accion
@@ -1428,18 +1456,6 @@ BEGIN
         IF v_origen_fondos='entrega' THEN
           IF v_tipo_operacion_codigo<>'COMPRA' OR v_grupo_dinero_id IS NULL THEN
             RAISE EXCEPTION 'fondos entregados solo pueden justificar una COMPRA con grupo_dinero_id' USING ERRCODE='23514';
-          END IF;
-          PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_grupo_dinero_id::text,1));
-          SELECT COALESCE(sum(monto_base) FILTER (WHERE tipo='entrega'),0)
-               - COALESCE(sum(monto_base) FILTER (WHERE tipo IN ('justificacion_operacion','gasto') AND impacto_caja IS NULL),0)
-               - COALESCE(sum(round((monto-monto_pendiente)*tipo_cambio,2))
-                          FILTER (WHERE tipo='liquidacion_operacion' AND impacto_caja IS NULL),0)
-               - COALESCE(sum(monto_base) FILTER (WHERE tipo='devolucion'),0)
-          INTO v_disponible_base
-          FROM reciclaje2.hechos_dinero
-          WHERE company_id=p_company_id AND grupo_dinero_id=v_grupo_dinero_id;
-          IF round(v_monto_liquidado*v_tipo_cambio,2)>v_disponible_base THEN
-            RAISE EXCEPTION 'la compra excede los fondos entregados disponibles' USING ERRCODE='23514';
           END IF;
         ELSIF v_origen_fondos<>'caja' THEN
           RAISE EXCEPTION 'origen_fondos no admitido' USING ERRCODE='23514';
@@ -1553,13 +1569,13 @@ BEGIN
 
     IF p_accion='liquidacion_operacion' AND v_monto_excedente>0 THEN
         v_finanza:=reciclaje2.upsert_finanza(
-          NULL,p_company_id,v_operacion_id,'por_cobrar','socio',v_responsable_nombre,
+          NULL,p_company_id,v_operacion_id,'por_cobrar',v_responsable_tipo,v_responsable_nombre,
           'Excedente de pago de compra',v_monto_excedente,v_moneda_id,v_tipo_cambio,
           now(),NULL,'pendiente',v_motivo_excedente);
         UPDATE reciclaje2.finanzas
         SET evento_id=p_evento_id,hecho_dinero_id=v_hecho.id,
             grupo_dinero_id=v_grupo_dinero_id,grupo_transporte_id=v_grupo_transporte_id,
-            responsable_id=v_operacion.socio_id
+            responsable_id=v_responsable_id
         WHERE id=v_finanza.id AND company_id=p_company_id
         RETURNING * INTO v_finanza;
     END IF;
@@ -1570,7 +1586,7 @@ BEGIN
         v_caja:=reciclaje2.upsert_movimiento_caja(NULL,p_company_id,v_operacion_id,v_finanza_id,
           v_tipo_caja,v_monto_caja,v_moneda_id,v_tipo_cambio,round(v_monto_caja*v_tipo_cambio,2),v_forma_pago_id,v_referencia,
           v_concepto,v_responsable_tipo,v_responsable_id,v_responsable_nombre,v_comprobante_url,
-          v_observaciones,NULL);
+          v_observaciones,NULL,v_hecho.id);
         UPDATE reciclaje2.movimientos_caja SET evento_id=p_evento_id,hecho_dinero_id=v_hecho.id,
           grupo_dinero_id=v_grupo_dinero_id,grupo_transporte_id=v_grupo_transporte_id
         WHERE id=v_caja.id AND company_id=p_company_id RETURNING * INTO v_caja;
@@ -1906,10 +1922,28 @@ DECLARE
  v_posicion_base numeric(14,2); v_diferencia_base numeric(14,2);
  v_aplicado_base numeric(14,2); v_pago_base numeric(14,2); v_vuelto_base numeric(14,2);
  v_count integer;
+ v_pagos_directos jsonb; v_pago_eventos jsonb;
+ v_devoluciones jsonb; v_devoluciones_resultados jsonb:='[]';
  v_salida_operacion reciclaje2.salida_operaciones%ROWTYPE;
 BEGIN
  IF p_company_id IS NULL OR p_evento_id IS NULL OR p_datos IS NULL OR jsonb_typeof(p_datos)<>'object' THEN
    RAISE EXCEPTION 'company_id, evento_id y datos objeto son obligatorios' USING ERRCODE='22023';
+ END IF;
+ IF p_accion IN ('cancelar_operacion','cancelar_salida','eliminar_operacion') THEN
+   IF p_datos ? 'devoluciones' AND p_datos ? 'devolucion' THEN
+     RAISE EXCEPTION 'informar devolucion o devoluciones, no ambas' USING ERRCODE='22023'; END IF;
+   v_devoluciones:=CASE WHEN p_datos ? 'devoluciones' THEN p_datos->'devoluciones'
+     WHEN p_datos ? 'devolucion' THEN jsonb_build_array(p_datos->'devolucion') ELSE '[]'::jsonb END;
+   IF jsonb_typeof(v_devoluciones) IS DISTINCT FROM 'array' THEN
+     RAISE EXCEPTION 'devoluciones debe ser un array' USING ERRCODE='22023'; END IF;
+   IF EXISTS(SELECT 1 FROM jsonb_array_elements(v_devoluciones) x
+     WHERE jsonb_typeof(x)<>'object' OR x->>'evento_id' IS NULL OR x->>'moneda_id' IS NULL
+       OR COALESCE((x->>'monto')::numeric,0)<=0)
+     OR (SELECT count(*) FROM jsonb_array_elements(v_devoluciones)) <>
+        (SELECT count(DISTINCT x->>'moneda_id') FROM jsonb_array_elements(v_devoluciones) x)
+     OR (SELECT count(*) FROM jsonb_array_elements(v_devoluciones)) <>
+        (SELECT count(DISTINCT x->>'evento_id') FROM jsonb_array_elements(v_devoluciones) x) THEN
+     RAISE EXCEPTION 'devoluciones requieren importes positivos, moneda y eventos únicos' USING ERRCODE='23514'; END IF;
  END IF;
  IF p_accion NOT IN('registrar_operacion','actualizar_operacion','preparar_salida','agregar_a_salida',
                     'cancelar_operacion','eliminar_operacion','cancelar_salida','finalizar_salida',
@@ -2116,26 +2150,45 @@ BEGIN
      v_resultados:=v_resultados||jsonb_build_array(to_jsonb(v_stock));
    END LOOP;
 
-   v_pago_base:=0;
-   IF p_datos ? 'pago' AND p_datos->'pago' IS NOT NULL THEN
-     IF jsonb_typeof(p_datos->'pago')<>'object' OR COALESCE((p_datos->'pago'->>'monto')::numeric,0)<=0 THEN
-       RAISE EXCEPTION 'pago debe ser un objeto con monto positivo; para crédito total debe omitirse' USING ERRCODE='23514';
-     END IF;
-     v_evento_dinero_id:=(p_datos->'pago'->>'evento_id')::uuid;
-     IF v_evento_dinero_id IS NULL THEN RAISE EXCEPTION 'pago requiere evento_id técnico' USING ERRCODE='22004'; END IF;
-     v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,v_evento_dinero_id,'pago_fisico_operacion',
-       ((p_datos->'pago')-ARRAY['evento_id','origen_fondos','grupo_dinero_id','grupo_transporte_id'])
-       ||jsonb_build_object('operacion_id',v_operacion_id,'origen_fondos','caja'));
-     v_pago_base:=round((p_datos->'pago'->>'monto')::numeric*(p_datos->'pago'->>'tipo_cambio')::numeric,2);
+   IF p_datos ? 'pagos' AND p_datos ? 'pago' THEN
+     RAISE EXCEPTION 'informar pago o pagos, no ambos' USING ERRCODE='22023';
    END IF;
+   v_pagos_directos:=CASE WHEN p_datos ? 'pagos' THEN p_datos->'pagos'
+     WHEN p_datos ? 'pago' AND p_datos->'pago'<>'null'::jsonb THEN jsonb_build_array(p_datos->'pago') ELSE '[]'::jsonb END;
+   IF jsonb_typeof(v_pagos_directos) IS DISTINCT FROM 'array' THEN
+     RAISE EXCEPTION 'pagos debe ser un array' USING ERRCODE='23514';
+   END IF;
+   v_pago_eventos:='[]'::jsonb;
+   FOR v_subitem IN SELECT value FROM jsonb_array_elements(v_pagos_directos) LOOP
+     IF jsonb_typeof(v_subitem) IS DISTINCT FROM 'object'
+        OR COALESCE((v_subitem->>'monto')::numeric,0)<=0
+        OR (v_subitem->>'monto')::numeric::text IN ('NaN','Infinity','-Infinity')
+        OR COALESCE((v_subitem->>'tipo_cambio')::numeric,0)<=0
+        OR (v_subitem->>'tipo_cambio')::numeric::text IN ('NaN','Infinity','-Infinity')
+        OR v_subitem->>'evento_id' IS NULL OR v_subitem->>'moneda_id' IS NULL OR v_subitem->>'forma_pago_id' IS NULL THEN
+       RAISE EXCEPTION 'cada pago requiere importe y cotización positivos finitos, moneda, medio y evento' USING ERRCODE='23514';
+     END IF;
+     v_evento_dinero_id:=(v_subitem->>'evento_id')::uuid;
+     IF v_evento_dinero_id=p_evento_id OR v_evento_dinero_id=(p_datos->>'liquidacion_evento_id')::uuid
+        OR v_pago_eventos @> jsonb_build_array(v_evento_dinero_id::text) THEN
+       RAISE EXCEPTION 'eventos de pagos deben ser únicos' USING ERRCODE='23514';
+     END IF;
+     IF NOT EXISTS(SELECT 1 FROM reciclaje2.monedas WHERE id=(v_subitem->>'moneda_id')::uuid)
+        OR NOT EXISTS(SELECT 1 FROM reciclaje2.formas_pago WHERE id=(v_subitem->>'forma_pago_id')::uuid AND activo) THEN
+       RAISE EXCEPTION 'moneda o medio de pago inválido' USING ERRCODE='23503';
+     END IF;
+     v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,v_evento_dinero_id,'pago_fisico_operacion',
+       (v_subitem-ARRAY['evento_id','origen_fondos','grupo_dinero_id','grupo_transporte_id'])
+       ||jsonb_build_object('operacion_id',v_operacion_id,'origen_fondos','caja'));
+     v_pago_eventos:=v_pago_eventos||jsonb_build_array(v_evento_dinero_id::text);
+   END LOOP;
 
    v_evento_dinero_id:=(p_datos->>'liquidacion_evento_id')::uuid;
    IF v_evento_dinero_id IS NULL THEN RAISE EXCEPTION 'liquidación requiere evento_id técnico' USING ERRCODE='22004'; END IF;
    v_dinero_json:=jsonb_build_object(
      'operacion_id',v_operacion_id,'tipo_operacion','COMPRA','monto',v_operacion.monto,
      'moneda_id',v_operacion.moneda_id,'tipo_cambio',v_operacion.tipo_cambio,
-     'pago_evento_ids',CASE WHEN p_datos ? 'pago' AND p_datos->'pago' IS NOT NULL
-       THEN jsonb_build_array(p_datos->'pago'->>'evento_id') ELSE '[]'::jsonb END,
+     'pago_evento_ids',v_pago_eventos,
      'vuelto_evento_ids','[]'::jsonb,'modelo_version',2,
      'responsable_tipo',COALESCE(p_datos->'responsable_pendiente'->>'tipo','socio'),
      'responsable_id',(p_datos->'responsable_pendiente'->>'id')::uuid,
@@ -2146,7 +2199,7 @@ BEGIN
    UPDATE reciclaje2.operaciones SET etapa_operacion_id=v_etapa_id,updated_at=now()
    WHERE id=v_operacion_id AND company_id=p_company_id RETURNING * INTO v_operacion;
    v_resultado:=jsonb_build_object('operacion',to_jsonb(v_operacion),'stock',v_resultados,
-     'pago_evento_id',CASE WHEN p_datos ? 'pago' THEN p_datos->'pago'->>'evento_id' ELSE NULL END,
+     'pago_evento_id',v_pago_eventos->>0,'pago_evento_ids',v_pago_eventos,
      'liquidacion',v_fin_result);
 
  ELSIF p_accion='cancelar_operacion' THEN
@@ -2154,26 +2207,29 @@ BEGIN
    SELECT s.* INTO v_salida FROM reciclaje2.salidas_transporte s JOIN reciclaje2.salida_operaciones so ON so.salida_id=s.id
    WHERE so.company_id=p_company_id AND so.operacion_id=v_operacion_id AND so.estado='activa' FOR UPDATE OF s;
    IF NOT FOUND OR v_salida.estado<>'abierta' OR btrim(COALESCE(v_motivo,''))='' THEN RAISE EXCEPTION 'cancelación individual inválida' USING ERRCODE='23514'; END IF;
+   PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
    IF EXISTS(SELECT 1 FROM reciclaje2.movimientos_stock WHERE company_id=p_company_id AND operacion_id=v_operacion_id)
       OR EXISTS(SELECT 1 FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND operacion_id=v_operacion_id AND tipo='liquidacion_operacion') THEN
      RAISE EXCEPTION 'operación con consecuencias físicas/económicas requiere compensación explícita' USING ERRCODE='23514';
    END IF;
-   IF p_datos ? 'devolucion' THEN
-     v_dinero_json:=p_datos->'devolucion';
-     IF v_dinero_json IS NULL OR jsonb_typeof(v_dinero_json)<>'object' THEN
-       RAISE EXCEPTION 'devolucion debe ser un objeto' USING ERRCODE='22023';
-     END IF;
-     v_evento_dinero_id:=(v_dinero_json->>'evento_id')::uuid;
-     IF v_evento_dinero_id IS NULL THEN
-       RAISE EXCEPTION 'devolucion requiere evento_id' USING ERRCODE='22004';
-     END IF;
-     v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,v_evento_dinero_id,'devolucion',
-       (v_dinero_json-ARRAY['evento_id'])||jsonb_build_object(
-       'grupo_dinero_id',v_salida.grupo_dinero_id,
-       'grupo_transporte_id',v_salida.grupo_transporte_id,
-       'responsable_tipo','transportista',
-       'responsable_id',v_salida.transportista_id,
-       'observaciones',COALESCE(v_dinero_json->>'observaciones','Cancelación de operación: '||v_motivo)));
+   PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
+   FOR v_dinero_json IN SELECT value FROM jsonb_array_elements(v_devoluciones) LOOP
+     v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,(v_dinero_json->>'evento_id')::uuid,'devolucion',
+       (v_dinero_json-ARRAY['evento_id'])||jsonb_build_object('grupo_dinero_id',v_salida.grupo_dinero_id,
+         'grupo_transporte_id',v_salida.grupo_transporte_id,'responsable_tipo','transportista',
+         'responsable_id',v_salida.transportista_id,
+         'observaciones',COALESCE(v_dinero_json->>'observaciones','Devolución por cancelación: '||v_motivo)));
+     v_devoluciones_resultados:=v_devoluciones_resultados||jsonb_build_array(v_fin_result);
+   END LOOP;
+   IF (SELECT count(*) FROM reciclaje2.salida_operaciones WHERE company_id=p_company_id AND salida_id=v_salida.id AND estado='activa')=1 THEN
+     IF EXISTS(SELECT 1 FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND grupo_dinero_id=v_salida.grupo_dinero_id AND tipo NOT IN ('entrega','devolucion'))
+        OR EXISTS(SELECT 1 FROM reciclaje2.movimientos_stock WHERE company_id=p_company_id AND salida_id=v_salida.id) THEN
+       RAISE EXCEPTION 'última carga con rendición/stock requiere compensación explícita' USING ERRCODE='23514'; END IF;
+     IF EXISTS(SELECT 1 FROM jsonb_array_elements(reciclaje2.obtener_posicion_fondos(p_company_id,v_salida.grupo_dinero_id)->'posicion_por_moneda') x
+       WHERE abs((x->>'saldo')::numeric)>0.000001) THEN
+       RAISE EXCEPTION 'última carga requiere devolver exactamente cada moneda' USING ERRCODE='23514'; END IF;
+     UPDATE reciclaje2.salidas_transporte SET estado='cancelada',fecha_cancelacion=now(),motivo_cancelacion=v_motivo,updated_at=now()
+     WHERE company_id=p_company_id AND id=v_salida.id;
    END IF;
    UPDATE reciclaje2.salida_operaciones SET estado='cancelada',cancelado_at=now(),motivo_cancelacion=v_motivo
    WHERE company_id=p_company_id AND operacion_id=v_operacion_id;
@@ -2181,7 +2237,7 @@ BEGIN
    UPDATE reciclaje2.operaciones SET grupo_transporte_id=NULL,grupo_dinero_id=NULL,transportista_id=NULL,
      etapa_operacion_id=v_etapa_id,updated_at=now() WHERE id=v_operacion_id AND company_id=p_company_id RETURNING * INTO v_operacion;
    v_resultado:=jsonb_build_object('operacion',to_jsonb(v_operacion),
-     'dinero_revertido',p_datos ? 'devolucion','devolucion',v_fin_result);
+     'dinero_revertido',jsonb_array_length(v_devoluciones)>0,'devolucion',v_fin_result,'devoluciones',v_devoluciones_resultados);
 
  ELSIF p_accion='eliminar_operacion' THEN
    v_operacion_id:=(p_datos->>'operacion_id')::uuid;
@@ -2211,6 +2267,7 @@ BEGIN
        RAISE EXCEPTION 'la operación pertenece a una salida histórica cerrada y no puede alterarse retroactivamente'
          USING ERRCODE='23514';
      END IF;
+     PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
      IF EXISTS(SELECT 1 FROM reciclaje2.movimientos_stock
                WHERE company_id=p_company_id AND operacion_id=v_operacion_id)
         OR EXISTS(SELECT 1 FROM reciclaje2.hechos_dinero
@@ -2229,44 +2286,32 @@ BEGIN
                     WHERE company_id=p_company_id AND salida_id=v_salida.id) THEN
          RAISE EXCEPTION 'última carga con rendición/stock requiere compensación explícita' USING ERRCODE='23514';
        END IF;
-       SELECT COALESCE(sum(CASE WHEN tipo='entrega' THEN monto_base WHEN tipo='devolucion' THEN -monto_base ELSE 0 END),0)
-       INTO v_total FROM reciclaje2.hechos_dinero
-       WHERE company_id=p_company_id AND grupo_dinero_id=v_salida.grupo_dinero_id;
-       IF v_total>0 THEN
-         v_dinero_json:=p_datos->'devolucion';
-         IF v_dinero_json IS NULL OR jsonb_typeof(v_dinero_json)<>'object' THEN
-           RAISE EXCEPTION 'eliminación de última carga con fondos requiere devolución explícita' USING ERRCODE='22004';
-         END IF;
-         v_evento_dinero_id:=(v_dinero_json->>'evento_id')::uuid;
-         IF v_evento_dinero_id IS NULL THEN
-           RAISE EXCEPTION 'devolucion requiere evento_id' USING ERRCODE='22004';
-         END IF;
-         IF abs(round((v_dinero_json->>'monto')::numeric*(v_dinero_json->>'tipo_cambio')::numeric,2)-v_total)>0.01 THEN
-           RAISE EXCEPTION 'la devolución debe compensar exactamente los fondos pendientes' USING ERRCODE='23514';
-         END IF;
-         v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,v_evento_dinero_id,'devolucion',
-           (v_dinero_json-ARRAY['evento_id'])||jsonb_build_object(
-           'grupo_dinero_id',v_salida.grupo_dinero_id,
-           'grupo_transporte_id',v_salida.grupo_transporte_id,
-           'responsable_tipo','transportista','responsable_id',v_salida.transportista_id,
-           'observaciones',COALESCE(v_dinero_json->>'observaciones','Eliminación de última carga: '||v_motivo)));
-       ELSIF p_datos ? 'devolucion' THEN
-         RAISE EXCEPTION 'la salida no tiene fondos pendientes para devolver' USING ERRCODE='23514';
-       END IF;
+       PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
+       FOR v_dinero_json IN SELECT value FROM jsonb_array_elements(v_devoluciones) LOOP
+         v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,(v_dinero_json->>'evento_id')::uuid,'devolucion',
+           (v_dinero_json-ARRAY['evento_id'])||jsonb_build_object('grupo_dinero_id',v_salida.grupo_dinero_id,
+             'grupo_transporte_id',v_salida.grupo_transporte_id,'responsable_tipo','transportista',
+             'responsable_id',v_salida.transportista_id,
+             'observaciones',COALESCE(v_dinero_json->>'observaciones','Devolución por cancelación: '||v_motivo)));
+         v_devoluciones_resultados:=v_devoluciones_resultados||jsonb_build_array(v_fin_result);
+       END LOOP;
+       IF EXISTS(SELECT 1 FROM jsonb_array_elements(reciclaje2.obtener_posicion_fondos(p_company_id,v_salida.grupo_dinero_id)->'posicion_por_moneda') x
+         WHERE abs((x->>'saldo')::numeric)>0.000001) THEN
+         RAISE EXCEPTION 'la cancelación requiere devolver exactamente los fondos físicos de cada moneda' USING ERRCODE='23514'; END IF;
        UPDATE reciclaje2.salidas_transporte
        SET estado='cancelada',fecha_cancelacion=now(),motivo_cancelacion=v_motivo,updated_at=now()
        WHERE company_id=p_company_id AND id=v_salida.id RETURNING * INTO v_salida;
-     ELSIF p_datos ? 'devolucion' THEN
-       v_dinero_json:=p_datos->'devolucion';
-       IF jsonb_typeof(v_dinero_json)<>'object' OR (v_dinero_json->>'evento_id')::uuid IS NULL THEN
-         RAISE EXCEPTION 'devolucion requiere objeto y evento_id' USING ERRCODE='22004';
-       END IF;
-       v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,(v_dinero_json->>'evento_id')::uuid,'devolucion',
-         (v_dinero_json-ARRAY['evento_id'])||jsonb_build_object(
-         'grupo_dinero_id',v_salida.grupo_dinero_id,
-         'grupo_transporte_id',v_salida.grupo_transporte_id,
-         'responsable_tipo','transportista','responsable_id',v_salida.transportista_id,
-         'observaciones',COALESCE(v_dinero_json->>'observaciones','Eliminación de operación: '||v_motivo)));
+     ELSE
+       PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
+       FOR v_dinero_json IN SELECT value FROM jsonb_array_elements(v_devoluciones) LOOP
+         v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,(v_dinero_json->>'evento_id')::uuid,'devolucion',
+           (v_dinero_json-ARRAY['evento_id'])||jsonb_build_object('grupo_dinero_id',v_salida.grupo_dinero_id,
+             'grupo_transporte_id',v_salida.grupo_transporte_id,'responsable_tipo','transportista',
+             'responsable_id',v_salida.transportista_id,
+             'observaciones',COALESCE(v_dinero_json->>'observaciones','Devolución por cancelación: '||v_motivo)));
+         v_devoluciones_resultados:=v_devoluciones_resultados||jsonb_build_array(v_fin_result);
+       END LOOP;
+
      END IF;
 
      UPDATE reciclaje2.salida_operaciones
@@ -2291,28 +2336,29 @@ BEGIN
    RETURNING * INTO v_operacion;
    v_resultado:=jsonb_build_object('operacion',to_jsonb(v_operacion),'eliminada',true,
      'salida',CASE WHEN v_salida.id IS NULL THEN NULL ELSE to_jsonb(v_salida) END,
-     'devolucion',v_fin_result);
+     'devolucion',v_fin_result,'devoluciones',v_devoluciones_resultados);
 
  ELSIF p_accion='cancelar_salida' THEN
    v_salida_id:=(p_datos->>'salida_id')::uuid; v_motivo:=p_datos->>'motivo';
    SELECT * INTO v_salida FROM reciclaje2.salidas_transporte WHERE id=v_salida_id AND company_id=p_company_id FOR UPDATE;
    IF NOT FOUND OR v_salida.estado<>'abierta' OR btrim(COALESCE(v_motivo,''))='' THEN RAISE EXCEPTION 'salida no cancelable' USING ERRCODE='23514'; END IF;
+   PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
    IF EXISTS(SELECT 1 FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND grupo_dinero_id=v_salida.grupo_dinero_id
              AND tipo NOT IN('entrega','devolucion')) OR EXISTS(SELECT 1 FROM reciclaje2.movimientos_stock WHERE company_id=p_company_id AND salida_id=v_salida.id) THEN
      RAISE EXCEPTION 'salida con rendición/stock requiere compensación explícita' USING ERRCODE='23514';
    END IF;
-   SELECT COALESCE(sum(CASE WHEN tipo='entrega' THEN monto_base WHEN tipo='devolucion' THEN -monto_base ELSE 0 END),0)
-   INTO v_total FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND grupo_dinero_id=v_salida.grupo_dinero_id;
-   IF v_total>0 THEN
-     v_dinero_json:=p_datos->'devolucion'; v_evento_dinero_id:=(v_dinero_json->>'evento_id')::uuid;
-     IF v_evento_dinero_id IS NULL THEN RAISE EXCEPTION 'cancelación con fondos requiere devolución explícita' USING ERRCODE='22004'; END IF;
-     IF abs(round((v_dinero_json->>'monto')::numeric*(v_dinero_json->>'tipo_cambio')::numeric,2)-v_total)>0.01 THEN
-       RAISE EXCEPTION 'la devolución de cancelación debe compensar exactamente los fondos pendientes' USING ERRCODE='23514'; END IF;
-     v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,v_evento_dinero_id,'devolucion',
+   PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
+   FOR v_dinero_json IN SELECT value FROM jsonb_array_elements(v_devoluciones) LOOP
+     v_fin_result:=reciclaje2.orquestar_dinero(p_company_id,(v_dinero_json->>'evento_id')::uuid,'devolucion',
        (v_dinero_json-ARRAY['evento_id'])||jsonb_build_object('grupo_dinero_id',v_salida.grupo_dinero_id,
-       'grupo_transporte_id',v_salida.grupo_transporte_id,'responsable_tipo','transportista','responsable_id',v_salida.transportista_id,
-       'observaciones','Cancelación de salida: '||v_motivo));
-   END IF;
+         'grupo_transporte_id',v_salida.grupo_transporte_id,'responsable_tipo','transportista',
+         'responsable_id',v_salida.transportista_id,
+         'observaciones',COALESCE(v_dinero_json->>'observaciones','Devolución por cancelación: '||v_motivo)));
+     v_devoluciones_resultados:=v_devoluciones_resultados||jsonb_build_array(v_fin_result);
+   END LOOP;
+   IF EXISTS(SELECT 1 FROM jsonb_array_elements(reciclaje2.obtener_posicion_fondos(p_company_id,v_salida.grupo_dinero_id)->'posicion_por_moneda') x
+     WHERE abs((x->>'saldo')::numeric)>0.000001) THEN
+     RAISE EXCEPTION 'la cancelación requiere devolver exactamente los fondos físicos de cada moneda' USING ERRCODE='23514'; END IF;
    UPDATE reciclaje2.salidas_transporte SET estado='cancelada',fecha_cancelacion=now(),motivo_cancelacion=v_motivo,updated_at=now()
    WHERE id=v_salida.id RETURNING * INTO v_salida;
    UPDATE reciclaje2.salida_operaciones SET estado='cancelada',cancelado_at=now(),motivo_cancelacion=v_motivo
@@ -2324,12 +2370,13 @@ BEGIN
    FROM reciclaje2.salida_operaciones so
    WHERE so.company_id=p_company_id AND so.salida_id=v_salida.id
      AND so.operacion_id=o.id AND o.company_id=p_company_id;
-   v_resultado:=jsonb_build_object('salida',to_jsonb(v_salida),'devolucion',v_fin_result);
+   v_resultado:=jsonb_build_object('salida',to_jsonb(v_salida),'devolucion',v_fin_result,'devoluciones',v_devoluciones_resultados);
 
  ELSE -- finalizar_salida
    v_salida_id:=(p_datos->>'salida_id')::uuid;
    SELECT * INTO v_salida FROM reciclaje2.salidas_transporte WHERE id=v_salida_id AND company_id=p_company_id FOR UPDATE;
    IF NOT FOUND OR v_salida.estado<>'abierta' THEN RAISE EXCEPTION 'salida no finalizable' USING ERRCODE='23514'; END IF;
+   PERFORM pg_advisory_xact_lock(hashtextextended(p_company_id::text||':'||v_salida.grupo_dinero_id::text,1));
    v_movimiento_grupo_id:=COALESCE((p_datos->>'movimiento_grupo_id')::uuid,gen_random_uuid());
    FOR v_item IN SELECT value FROM jsonb_array_elements(COALESCE(p_datos->'fisico','[]')) LOOP
      v_operacion_id:=(v_item->>'operacion_id')::uuid;
@@ -2438,7 +2485,7 @@ BEGIN
 
    SELECT COALESCE(jsonb_agg(jsonb_build_object('moneda_id',q.moneda_id,'codigo',m.codigo,
      'saldo',q.saldo,'equivalente_ars',q.equivalente_ars) ORDER BY m.codigo),'[]'::jsonb),
-     COALESCE(sum(q.equivalente_ars),0)
+     CASE WHEN bool_and(q.equivalente_ars IS NOT NULL) IS FALSE THEN NULL ELSE COALESCE(sum(q.equivalente_ars),0) END
    INTO v_posiciones,v_posicion_base
    FROM (
      SELECT moneda_id,sum(CASE
@@ -2448,13 +2495,13 @@ BEGIN
        WHEN tipo='devolucion' THEN -monto WHEN tipo='justificacion_operacion' THEN -monto
        WHEN tipo='liquidacion_operacion' AND modelo_version=1 AND impacto_caja IS NULL THEN -(monto-monto_pendiente)
        ELSE 0 END) saldo,
-       sum(CASE
+       CASE WHEN bool_and(monto_base IS NOT NULL) THEN sum(CASE
        WHEN tipo='entrega' THEN monto_base WHEN tipo='vuelto_recibido' THEN monto_base
        WHEN tipo='pago_fisico_operacion' AND origen_fondos='entrega' THEN -monto_base
        WHEN tipo='gasto' AND COALESCE(origen_fondos,'entrega')='entrega' THEN -monto_base
        WHEN tipo='devolucion' THEN -monto_base WHEN tipo='justificacion_operacion' THEN -monto_base
        WHEN tipo='liquidacion_operacion' AND modelo_version=1 AND impacto_caja IS NULL THEN -round((monto-monto_pendiente)*tipo_cambio,2)
-       ELSE 0 END) equivalente_ars
+       ELSE 0 END) ELSE NULL END equivalente_ars
      FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND grupo_dinero_id=v_salida.grupo_dinero_id
      GROUP BY moneda_id HAVING abs(sum(CASE
        WHEN tipo='entrega' THEN monto WHEN tipo='vuelto_recibido' THEN monto
@@ -2811,7 +2858,7 @@ BEGIN
     WHEN 'material' THEN
         IF EXISTS (SELECT 1 FROM jsonb_object_keys(p_datos) AS k(campo)
                    WHERE campo NOT IN ('codigo','nombre','unidad','metadata','activo','precio_base',
-                                       'precio_mayorista','imagen_url','compuesto')) THEN
+                                       'precio_mayorista','imagen_url','compuesto','referencia_usd')) THEN
             RAISE EXCEPTION 'datos contiene campos no admitidos para material' USING ERRCODE='22023';
         END IF;
         IF btrim(COALESCE(p_datos->>'codigo',''))='' OR btrim(COALESCE(p_datos->>'nombre',''))=''
@@ -2847,7 +2894,27 @@ BEGIN
             WHERE id=p_id AND company_id=p_company_id RETURNING * INTO v_material;
             IF NOT FOUND THEN RAISE EXCEPTION 'material no encontrado para company_id' USING ERRCODE='P0002'; END IF;
         END IF;
-        v_result := to_jsonb(v_material);
+        IF p_datos ? 'referencia_usd' THEN
+            IF p_datos->'referencia_usd' = 'null'::jsonb THEN
+                DELETE FROM reciclaje2.materiales_precios_usd WHERE material_id=v_material.id;
+            ELSE
+                IF jsonb_typeof(p_datos->'referencia_usd') <> 'object'
+                   OR EXISTS (SELECT 1 FROM jsonb_object_keys(p_datos->'referencia_usd') AS k(campo) WHERE campo NOT IN ('precio_minorista','precio_mayorista'))
+                   OR jsonb_typeof(p_datos->'referencia_usd'->'precio_minorista') IS DISTINCT FROM 'number'
+                   OR jsonb_typeof(p_datos->'referencia_usd'->'precio_mayorista') IS DISTINCT FROM 'number' THEN
+                    RAISE EXCEPTION 'referencia_usd requiere ambos precios numericos' USING ERRCODE='23514';
+                END IF;
+                IF (p_datos->'referencia_usd'->>'precio_minorista')::numeric < 0 OR (p_datos->'referencia_usd'->>'precio_mayorista')::numeric < 0 THEN
+                    RAISE EXCEPTION 'los precios USD no pueden ser negativos' USING ERRCODE='23514';
+                END IF;
+                INSERT INTO reciclaje2.materiales_precios_usd(material_id,precio_minorista,precio_mayorista)
+                VALUES(v_material.id,(p_datos->'referencia_usd'->>'precio_minorista')::numeric,(p_datos->'referencia_usd'->>'precio_mayorista')::numeric)
+                ON CONFLICT(material_id) DO UPDATE SET precio_minorista=EXCLUDED.precio_minorista,precio_mayorista=EXCLUDED.precio_mayorista,updated_at=now();
+            END IF;
+        END IF;
+        v_result := to_jsonb(v_material) || jsonb_build_object('referencia_usd',
+            (SELECT jsonb_build_object('precio_minorista',u.precio_minorista,'precio_mayorista',u.precio_mayorista)
+             FROM reciclaje2.materiales_precios_usd u WHERE u.material_id=v_material.id));
 
     WHEN 'precio_socio' THEN
         IF EXISTS (SELECT 1 FROM jsonb_object_keys(p_datos) AS k(campo)
@@ -3063,8 +3130,8 @@ CREATE TABLE reciclaje2.movimientos_caja (
     tipo character varying(20) NOT NULL,
     monto numeric(14,2) NOT NULL,
     moneda_id uuid NOT NULL,
-    tipo_cambio numeric(14,6) DEFAULT 1 NOT NULL,
-    monto_base numeric(14,2) NOT NULL,
+    tipo_cambio numeric(14,6),
+    monto_base numeric(14,2),
     forma_pago_id uuid,
     tipo_gasto_id uuid,
     referencia text,
@@ -3079,7 +3146,8 @@ CREATE TABLE reciclaje2.movimientos_caja (
     CONSTRAINT movimientos_caja_monto_base_positivo CHECK ((monto_base > (0)::numeric)),
     CONSTRAINT movimientos_caja_monto_positivo CHECK ((monto > (0)::numeric)),
     CONSTRAINT movimientos_caja_tipo_cambio_valido CHECK ((tipo_cambio > (0)::numeric)),
-    CONSTRAINT movimientos_caja_tipo_valido CHECK (((tipo)::text = ANY ((ARRAY['entrada'::character varying, 'salida'::character varying])::text[])))
+    CONSTRAINT movimientos_caja_tipo_valido CHECK (((tipo)::text = ANY ((ARRAY['entrada'::character varying, 'salida'::character varying])::text[]))),
+    CONSTRAINT movimientos_caja_valoracion_contexto CHECK ((((tipo_cambio IS NOT NULL) AND (monto_base IS NOT NULL)) OR ((tipo_cambio IS NULL) AND (monto_base IS NULL) AND (hecho_dinero_id IS NOT NULL) AND (grupo_dinero_id IS NOT NULL))))
 );
 
 
@@ -3208,6 +3276,137 @@ ALTER FUNCTION reciclaje2.upsert_movimiento_caja(p_id uuid, p_company_id uuid, p
 
 COMMENT ON FUNCTION reciclaje2.upsert_movimiento_caja(p_id uuid, p_company_id uuid, p_operacion_id uuid, p_finanza_id uuid, p_tipo character varying, p_monto numeric, p_moneda_id uuid, p_tipo_cambio numeric, p_monto_base numeric, p_forma_pago_id uuid, p_referencia text, p_concepto text, p_responsable_tipo character varying, p_responsable_id uuid, p_responsable_nombre text, p_comprobante_url text, p_observaciones text, p_tipo_gasto_id uuid) IS 'Persiste un movimiento real de dinero sin modificar finanzas.';
 
+
+--
+-- Name: upsert_movimiento_caja(uuid, uuid, uuid, uuid, character varying, numeric, uuid, numeric, numeric, uuid, text, text, character varying, uuid, text, text, text, uuid, uuid); Type: FUNCTION; Schema: reciclaje2; Owner: postgres
+--
+
+CREATE FUNCTION reciclaje2.upsert_movimiento_caja(p_id uuid, p_company_id uuid, p_operacion_id uuid, p_finanza_id uuid, p_tipo character varying, p_monto numeric, p_moneda_id uuid, p_tipo_cambio numeric, p_monto_base numeric, p_forma_pago_id uuid, p_referencia text, p_concepto text, p_responsable_tipo character varying, p_responsable_id uuid, p_responsable_nombre text, p_comprobante_url text, p_observaciones text, p_tipo_gasto_id uuid, p_hecho_dinero_id uuid) RETURNS reciclaje2.movimientos_caja
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'reciclaje2'
+    AS $$
+DECLARE
+    v_result reciclaje2.movimientos_caja%ROWTYPE;
+    v_finanza reciclaje2.finanzas%ROWTYPE;
+BEGIN
+    IF p_company_id IS NULL THEN
+        RAISE EXCEPTION 'company_id es obligatorio'
+            USING ERRCODE = '22004';
+    END IF;
+
+    IF p_tipo IS NULL OR p_tipo NOT IN ('entrada', 'salida') THEN
+        RAISE EXCEPTION 'tipo de movimiento de caja no admitido' USING ERRCODE = '23514';
+    END IF;
+    IF p_monto IS NULL OR p_monto <= 0 THEN
+        RAISE EXCEPTION 'monto debe ser mayor que cero' USING ERRCODE = '23514';
+    END IF;
+    IF p_tipo_cambio IS NULL OR p_monto_base IS NULL THEN
+      IF p_id IS NOT NULL OR p_tipo_cambio IS NOT NULL OR p_monto_base IS NOT NULL
+         OR p_hecho_dinero_id IS NULL OR NOT EXISTS (
+           SELECT 1 FROM reciclaje2.hechos_dinero h
+           WHERE h.id=p_hecho_dinero_id AND h.company_id=p_company_id
+             AND h.tipo IN ('entrega','devolucion') AND h.modelo_version=3
+             AND h.grupo_dinero_id IS NOT NULL AND h.tipo_cambio IS NULL AND h.monto_base IS NULL
+             AND h.moneda_id=p_moneda_id AND h.monto=p_monto AND h.impacto_caja=p_tipo
+             AND h.operacion_id IS NOT DISTINCT FROM p_operacion_id) THEN
+        RAISE EXCEPTION 'valoración ausente solo corresponde a custodia respaldada' USING ERRCODE='23514'; END IF;
+    ELSIF p_tipo_cambio<=0 OR p_monto_base<=0 THEN
+      RAISE EXCEPTION 'valoración comercial debe ser positiva' USING ERRCODE='23514';
+    END IF;
+    IF p_concepto IS NULL OR btrim(p_concepto) = '' THEN
+        RAISE EXCEPTION 'concepto es obligatorio' USING ERRCODE = '23514';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM reciclaje2.monedas WHERE id = p_moneda_id) THEN
+        RAISE EXCEPTION 'moneda_id no existe' USING ERRCODE = '23503';
+    END IF;
+    IF p_forma_pago_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM reciclaje2.formas_pago WHERE id = p_forma_pago_id) THEN
+        RAISE EXCEPTION 'forma_pago_id no existe' USING ERRCODE = '23503';
+    END IF;
+    IF p_tipo_gasto_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM reciclaje2.tipos_gasto WHERE id = p_tipo_gasto_id) THEN
+        RAISE EXCEPTION 'tipo_gasto_id no existe' USING ERRCODE = '23503';
+    END IF;
+
+    IF p_operacion_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM reciclaje2.operaciones
+        WHERE id = p_operacion_id AND company_id = p_company_id
+    ) THEN
+        RAISE EXCEPTION 'operacion_id no es válido para company_id'
+            USING ERRCODE = '23503';
+    END IF;
+
+    IF p_finanza_id IS NOT NULL THEN
+        SELECT * INTO v_finanza
+        FROM reciclaje2.finanzas
+        WHERE id = p_finanza_id AND company_id = p_company_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'finanza_id no es válido para company_id'
+                USING ERRCODE = '23503';
+        END IF;
+        IF p_operacion_id IS NOT NULL
+           AND v_finanza.operacion_id IS NOT NULL
+           AND v_finanza.operacion_id <> p_operacion_id THEN
+            RAISE EXCEPTION 'finanza_id no está asociada a operacion_id'
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
+
+    IF p_hecho_dinero_id IS NOT NULL THEN
+      PERFORM 1 FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND id=p_hecho_dinero_id FOR UPDATE;
+      IF EXISTS(SELECT 1 FROM reciclaje2.movimientos_caja WHERE company_id=p_company_id AND hecho_dinero_id=p_hecho_dinero_id) THEN
+        RAISE EXCEPTION 'el hecho ya tiene movimiento de Caja' USING ERRCODE='23505'; END IF;
+    END IF;
+    IF p_id IS NULL THEN
+        INSERT INTO reciclaje2.movimientos_caja (
+            grupo_dinero_id, grupo_transporte_id, hecho_dinero_id, company_id, operacion_id, finanza_id, tipo, monto, moneda_id,
+            tipo_cambio, monto_base, forma_pago_id, referencia, concepto,
+            responsable_tipo, responsable_id, responsable_nombre,
+            comprobante_url, observaciones, tipo_gasto_id
+        ) VALUES (
+            (SELECT grupo_dinero_id FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND id=p_hecho_dinero_id),
+            (SELECT grupo_transporte_id FROM reciclaje2.hechos_dinero WHERE company_id=p_company_id AND id=p_hecho_dinero_id),
+            p_hecho_dinero_id, p_company_id, p_operacion_id, p_finanza_id, p_tipo, p_monto,
+            p_moneda_id, p_tipo_cambio, p_monto_base, p_forma_pago_id,
+            p_referencia, p_concepto, p_responsable_tipo, p_responsable_id,
+            p_responsable_nombre, p_comprobante_url, p_observaciones,
+            p_tipo_gasto_id
+        )
+        RETURNING * INTO v_result;
+    ELSE
+        UPDATE reciclaje2.movimientos_caja
+        SET operacion_id = p_operacion_id,
+            finanza_id = p_finanza_id,
+            tipo = p_tipo,
+            monto = p_monto,
+            moneda_id = p_moneda_id,
+            tipo_cambio = p_tipo_cambio,
+            monto_base = p_monto_base,
+            forma_pago_id = p_forma_pago_id,
+            referencia = p_referencia,
+            concepto = p_concepto,
+            responsable_tipo = p_responsable_tipo,
+            responsable_id = p_responsable_id,
+            responsable_nombre = p_responsable_nombre,
+            comprobante_url = p_comprobante_url,
+            observaciones = p_observaciones,
+            tipo_gasto_id = p_tipo_gasto_id
+        WHERE id = p_id
+          AND company_id = p_company_id
+        RETURNING * INTO v_result;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'movimiento de caja no encontrado para company_id'
+                USING ERRCODE = 'P0002';
+        END IF;
+    END IF;
+
+    RETURN v_result;
+END;
+$$;
+
+
+ALTER FUNCTION reciclaje2.upsert_movimiento_caja(p_id uuid, p_company_id uuid, p_operacion_id uuid, p_finanza_id uuid, p_tipo character varying, p_monto numeric, p_moneda_id uuid, p_tipo_cambio numeric, p_monto_base numeric, p_forma_pago_id uuid, p_referencia text, p_concepto text, p_responsable_tipo character varying, p_responsable_id uuid, p_responsable_nombre text, p_comprobante_url text, p_observaciones text, p_tipo_gasto_id uuid, p_hecho_dinero_id uuid) OWNER TO postgres;
 
 --
 -- Name: movimientos_stock; Type: TABLE; Schema: reciclaje2; Owner: postgres
@@ -3641,6 +3840,43 @@ END;$$;
 ALTER FUNCTION reciclaje2.upsert_presupuesto_gasto(p_company_id uuid, p_periodo date, p_moneda_id uuid, p_limite numeric) OWNER TO postgres;
 
 --
+-- Name: validar_caja_custodia_fisica(); Type: FUNCTION; Schema: reciclaje2; Owner: postgres
+--
+
+CREATE FUNCTION reciclaje2.validar_caja_custodia_fisica() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'reciclaje2'
+    AS $$
+DECLARE h reciclaje2.hechos_dinero%ROWTYPE;
+BEGIN
+ IF NEW.tipo_cambio IS NULL OR NEW.monto_base IS NULL THEN
+   SELECT * INTO h FROM reciclaje2.hechos_dinero
+   WHERE company_id=NEW.company_id AND id=NEW.hecho_dinero_id FOR UPDATE;
+   IF NOT FOUND OR h.modelo_version<>3 OR h.tipo NOT IN ('entrega','devolucion')
+      OR h.tipo_cambio IS NOT NULL OR h.monto_base IS NOT NULL
+      OR h.moneda_id<>NEW.moneda_id OR h.monto<>NEW.monto
+      OR h.impacto_caja IS DISTINCT FROM NEW.tipo
+      OR h.grupo_dinero_id IS DISTINCT FROM NEW.grupo_dinero_id
+      OR h.grupo_transporte_id IS DISTINCT FROM NEW.grupo_transporte_id
+      OR h.operacion_id IS DISTINCT FROM NEW.operacion_id
+      OR h.finanza_id IS DISTINCT FROM NEW.finanza_id
+      OR h.tipo_gasto_id IS DISTINCT FROM NEW.tipo_gasto_id
+      OR h.responsable_tipo IS DISTINCT FROM NEW.responsable_tipo
+      OR h.responsable_id IS DISTINCT FROM NEW.responsable_id
+      OR h.responsable_nombre IS DISTINCT FROM NEW.responsable_nombre THEN
+     RAISE EXCEPTION 'Caja sin valoración requiere respaldo físico coincidente' USING ERRCODE='23514'; END IF;
+   IF EXISTS(SELECT 1 FROM reciclaje2.movimientos_caja mc WHERE mc.company_id=NEW.company_id
+       AND mc.hecho_dinero_id=NEW.hecho_dinero_id AND mc.id<>NEW.id) THEN
+     RAISE EXCEPTION 'el hecho físico ya tiene movimiento de Caja' USING ERRCODE='23505'; END IF;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION reciclaje2.validar_caja_custodia_fisica() OWNER TO postgres;
+
+--
 -- Name: depositos; Type: TABLE; Schema: reciclaje2; Owner: postgres
 --
 
@@ -3763,8 +3999,8 @@ CREATE TABLE reciclaje2.hechos_dinero (
     tipo_gasto_id uuid,
     monto numeric(14,2) NOT NULL,
     moneda_id uuid NOT NULL,
-    tipo_cambio numeric(14,6) NOT NULL,
-    monto_base numeric(14,2) NOT NULL,
+    tipo_cambio numeric(14,6),
+    monto_base numeric(14,2),
     tipo_cambio_id uuid,
     monto_aplicado numeric(14,2),
     monto_pendiente numeric(14,2),
@@ -3796,7 +4032,8 @@ CREATE TABLE reciclaje2.hechos_dinero (
     CONSTRAINT hechos_dinero_sentido_diferencia_valido CHECK (((sentido_diferencia IS NULL) OR (((tipo)::text = 'diferencia'::text) AND ((sentido_diferencia)::text = ANY ((ARRAY['a_cargo_responsable'::character varying, 'a_favor_responsable'::character varying])::text[]))))),
     CONSTRAINT hechos_dinero_tipo_cambio_aplicacion_positivo CHECK (((tipo_cambio_aplicacion IS NULL) OR (tipo_cambio_aplicacion > (0)::numeric))),
     CONSTRAINT hechos_dinero_tipo_cambio_positivo CHECK ((tipo_cambio > (0)::numeric)),
-    CONSTRAINT hechos_dinero_tipo_no_vacio CHECK ((btrim((tipo)::text) <> ''::text))
+    CONSTRAINT hechos_dinero_tipo_no_vacio CHECK ((btrim((tipo)::text) <> ''::text)),
+    CONSTRAINT hechos_dinero_valoracion_contexto CHECK ((((tipo_cambio IS NOT NULL) AND (monto_base IS NOT NULL)) OR ((tipo_cambio IS NULL) AND (monto_base IS NULL) AND (tipo_cambio_id IS NULL) AND (grupo_dinero_id IS NOT NULL) AND (modelo_version = 3) AND (((tipo)::text = ANY ((ARRAY['entrega'::character varying, 'devolucion'::character varying])::text[])) OR (((tipo)::text = 'diferencia'::text) AND (afecta_posicion_fisica IS TRUE))))))
 );
 
 
@@ -3837,6 +4074,23 @@ CREATE TABLE reciclaje2.materiales (
 
 
 ALTER TABLE reciclaje2.materiales OWNER TO postgres;
+
+--
+-- Name: materiales_precios_usd; Type: TABLE; Schema: reciclaje2; Owner: postgres
+--
+
+CREATE TABLE reciclaje2.materiales_precios_usd (
+    material_id uuid NOT NULL,
+    precio_minorista numeric(14,2) NOT NULL,
+    precio_mayorista numeric(14,2) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT materiales_precios_usd_mayorista_check CHECK (((precio_mayorista >= (0)::numeric) AND (precio_mayorista <> 'NaN'::numeric))),
+    CONSTRAINT materiales_precios_usd_minorista_check CHECK (((precio_minorista >= (0)::numeric) AND (precio_minorista <> 'NaN'::numeric)))
+);
+
+
+ALTER TABLE reciclaje2.materiales_precios_usd OWNER TO postgres;
 
 --
 -- Name: monedas; Type: TABLE; Schema: reciclaje2; Owner: postgres
@@ -4199,6 +4453,14 @@ ALTER TABLE ONLY reciclaje2.materiales
 
 ALTER TABLE ONLY reciclaje2.materiales
     ADD CONSTRAINT materiales_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: materiales_precios_usd materiales_precios_usd_pkey; Type: CONSTRAINT; Schema: reciclaje2; Owner: postgres
+--
+
+ALTER TABLE ONLY reciclaje2.materiales_precios_usd
+    ADD CONSTRAINT materiales_precios_usd_pkey PRIMARY KEY (material_id);
 
 
 --
@@ -4949,6 +5211,13 @@ CREATE UNIQUE INDEX salida_operaciones_operacion_activa_unique ON reciclaje2.sal
 
 
 --
+-- Name: movimientos_caja movimientos_caja_custodia_fisica; Type: TRIGGER; Schema: reciclaje2; Owner: postgres
+--
+
+CREATE TRIGGER movimientos_caja_custodia_fisica BEFORE INSERT OR UPDATE ON reciclaje2.movimientos_caja FOR EACH ROW EXECUTE FUNCTION reciclaje2.validar_caja_custodia_fisica();
+
+
+--
 -- Name: eventos_operacion eventos_operacion_operacion_company_fkey; Type: FK CONSTRAINT; Schema: reciclaje2; Owner: postgres
 --
 
@@ -5034,6 +5303,14 @@ ALTER TABLE ONLY reciclaje2.hechos_dinero
 
 ALTER TABLE ONLY reciclaje2.hechos_dinero
     ADD CONSTRAINT hechos_dinero_tipo_gasto_fkey FOREIGN KEY (tipo_gasto_id) REFERENCES reciclaje2.tipos_gasto(id);
+
+
+--
+-- Name: materiales_precios_usd materiales_precios_usd_material_id_fkey; Type: FK CONSTRAINT; Schema: reciclaje2; Owner: postgres
+--
+
+ALTER TABLE ONLY reciclaje2.materiales_precios_usd
+    ADD CONSTRAINT materiales_precios_usd_material_id_fkey FOREIGN KEY (material_id) REFERENCES reciclaje2.materiales(id);
 
 
 --
@@ -5501,6 +5778,14 @@ GRANT ALL ON FUNCTION reciclaje2.upsert_movimiento_caja(p_id uuid, p_company_id 
 
 
 --
+-- Name: FUNCTION upsert_movimiento_caja(p_id uuid, p_company_id uuid, p_operacion_id uuid, p_finanza_id uuid, p_tipo character varying, p_monto numeric, p_moneda_id uuid, p_tipo_cambio numeric, p_monto_base numeric, p_forma_pago_id uuid, p_referencia text, p_concepto text, p_responsable_tipo character varying, p_responsable_id uuid, p_responsable_nombre text, p_comprobante_url text, p_observaciones text, p_tipo_gasto_id uuid, p_hecho_dinero_id uuid); Type: ACL; Schema: reciclaje2; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION reciclaje2.upsert_movimiento_caja(p_id uuid, p_company_id uuid, p_operacion_id uuid, p_finanza_id uuid, p_tipo character varying, p_monto numeric, p_moneda_id uuid, p_tipo_cambio numeric, p_monto_base numeric, p_forma_pago_id uuid, p_referencia text, p_concepto text, p_responsable_tipo character varying, p_responsable_id uuid, p_responsable_nombre text, p_comprobante_url text, p_observaciones text, p_tipo_gasto_id uuid, p_hecho_dinero_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION reciclaje2.upsert_movimiento_caja(p_id uuid, p_company_id uuid, p_operacion_id uuid, p_finanza_id uuid, p_tipo character varying, p_monto numeric, p_moneda_id uuid, p_tipo_cambio numeric, p_monto_base numeric, p_forma_pago_id uuid, p_referencia text, p_concepto text, p_responsable_tipo character varying, p_responsable_id uuid, p_responsable_nombre text, p_comprobante_url text, p_observaciones text, p_tipo_gasto_id uuid, p_hecho_dinero_id uuid) TO tenant_app;
+
+
+--
 -- Name: TABLE movimientos_stock; Type: ACL; Schema: reciclaje2; Owner: postgres
 --
 
@@ -5550,6 +5835,13 @@ GRANT ALL ON FUNCTION reciclaje2.upsert_presupuesto_gasto(p_company_id uuid, p_p
 
 
 --
+-- Name: FUNCTION validar_caja_custodia_fisica(); Type: ACL; Schema: reciclaje2; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION reciclaje2.validar_caja_custodia_fisica() FROM PUBLIC;
+
+
+--
 -- Name: TABLE depositos; Type: ACL; Schema: reciclaje2; Owner: postgres
 --
 
@@ -5596,6 +5888,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE reciclaje2.hechos_dinero TO tenant_ap
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE reciclaje2.materiales TO tenant_app;
+
+
+--
+-- Name: TABLE materiales_precios_usd; Type: ACL; Schema: reciclaje2; Owner: postgres
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE reciclaje2.materiales_precios_usd TO tenant_app;
 
 
 --
@@ -5679,5 +5978,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA reciclaje2 GRANT SELECT,INS
 -- PostgreSQL database dump complete
 --
 
-\unrestrict dyIQegttirjeG7yUoCUrVX3VRrE5KwAgEC7n7xuhOsawlo4b5bRqYFmmXLE9dz2
+\unrestrict lLr7Dl22b9GR7qNEtaNuc97yD7v8kwdXHsVKJtEedlkGcVAOALt1MUAEvTMoRob
 
