@@ -3,6 +3,7 @@ import sql from "../services/sql.js";
 import { asyncHandler, boolean, integer, optional, requireUuid } from "../http.js";
 export const operaciones = Router();
 operaciones.get("/", asyncHandler(async (q,r)=>r.json(await sql.listarOperaciones(q.companyId,optional(q.query.tipo_id),optional(q.query.etapa_id),optional(q.query.socio_id),optional(q.query.transportista_id),optional(q.query.fecha_desde),optional(q.query.fecha_hasta),optional(q.query.busqueda),optional(q.query.estado),integer(q.query.limit,50),integer(q.query.offset,0)))));
+operaciones.get("/por-confirmar",asyncHandler(async(q,r)=>r.json(await sql.listarConfirmacionesPendientes(q.companyId,{limit:integer(q.query.limit,25),offset:integer(q.query.offset,0),search:optional(q.query.busqueda)??'',tipo:optional(q.query.tipo)??'VENTA'}))));
 operaciones.get("/:id", asyncHandler(async(q,r)=>r.json(await sql.obtenerOperacion(q.companyId,requireUuid(q.params.id,"id")))));
 export const salidas=Router();
 salidas.get("/",asyncHandler(async(q,r)=>r.json(await sql.listarSalidas(q.companyId,optional(q.query.estado),optional(q.query.transportista_id),optional(q.query.fecha_desde),optional(q.query.fecha_hasta),optional(q.query.busqueda),integer(q.query.limit,50),integer(q.query.offset,0)))));

@@ -1,4 +1,5 @@
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Mismo formato UUID que authenticateLocal y PostgreSQL; no restringe versión/variante RFC.
+const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 export const optional = (v) => v === undefined || v === "" ? null : v;
 export function integer(v, fallback = null) { if (v === undefined || v === "") return fallback; const n = Number(v); if (!Number.isInteger(n)) throw httpError(400, "Parámetro entero inválido."); return n; }

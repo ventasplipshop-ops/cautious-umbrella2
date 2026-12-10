@@ -17,6 +17,14 @@ ajustesOperacion.post("/:operacion_id/ajustar-cantidades",asyncHandler(async(q,r
   r.set?.("X-Evento-Id",c.eventoId);
   r.json(await sql.ajustarCantidadesOperacion(q.companyId,c.eventoId,c.salidaId,c.operacionId,JSON.stringify(c.ajuste)));
 }));
+ajustesOperacion.post("/:operacion_id/confirmacion-comercial",asyncHandler(async(q,r)=>{
+  const c=command(q.body,["confirmar_comercial_venta"]);
+  r.json(await sql.confirmarVentaComercial(q.companyId,q.auth,q.params.operacion_id,c.eventoId,c.datos));
+}));
+ajustesOperacion.post("/:operacion_id/confirmacion-compra",asyncHandler(async(q,r)=>{
+  const c=command(q.body,["confirmar_recepcion_compra"]);
+  r.json(await sql.confirmarCompraRecibida(q.companyId,q.auth,q.params.operacion_id,c.eventoId,c.datos));
+}));
 export const dinero=actions(sql.dinero,["entrega","devolucion","justificacion_operacion","gasto","gasto_pendiente","cobro","pago","diferencia","ajuste","liquidacion_operacion","pago_fisico_operacion","vuelto_recibido"]);
 export const inventario=actions(sql.inventarioAccion,["ajuste","transferencia","transformacion"]);
 export const finanzas=actions(sql.finanzasAccion,["crear_obligacion","definir_plan_pago","modificar_plan_pago","anular_obligacion"]);
