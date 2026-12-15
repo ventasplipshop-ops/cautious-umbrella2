@@ -1,3 +1,4 @@
+import { materialReturnsService } from './material-returns.js';
 import { commercialConfirmationService } from './commercial-confirmation.js';
 export const calls = {
   listarOperaciones: "SELECT reciclaje2.listar_operaciones($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS data",
@@ -26,4 +27,4 @@ export const calls = {
   inventarioAccion: "SELECT reciclaje2.orquestar_inventario($1,$2,$3,$4::jsonb) AS data",
   finanzasAccion: "SELECT reciclaje2.orquestar_finanzas($1,$2,$3,$4::jsonb) AS data"
 };
-export function createSqlService(db) { return {...commercialConfirmationService(db),...Object.fromEntries(Object.entries(calls).map(([name,text])=>[name,async(...params)=>{const {rows}=await db.query(text,params);return rows[0]?.data??null;} ]))}; }
+export function createSqlService(db) { return {...materialReturnsService(db),...commercialConfirmationService(db),...Object.fromEntries(Object.entries(calls).map(([name,text])=>[name,async(...params)=>{const {rows}=await db.query(text,params);return rows[0]?.data??null;} ]))}; }

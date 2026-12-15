@@ -301,6 +301,7 @@ function prepareFinalization(data, eventId) {
 
 
 function prepareDirectPurchase(data, eventId, action = "finalizar_compra_directa") {
+  if(data.validar_mas_adelante!==undefined&&typeof data.validar_mas_adelante!=="boolean")throw httpError(400,"validar_mas_adelante debe ser booleano.");
   const sale = action === "finalizar_venta_directa";
   const direction = sale ? "salida" : "entrada";
 

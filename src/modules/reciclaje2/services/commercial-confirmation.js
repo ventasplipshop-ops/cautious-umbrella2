@@ -41,6 +41,7 @@ export function commercialConfirmationService(pool) {
       JOIN reciclaje2.etapas_operacion e ON e.id=o.etapa_operacion_id
       LEFT JOIN reciclaje2.socios s ON s.company_id=o.company_id AND s.id=o.socio_id
       WHERE o.company_id=$1 AND NOT o.eliminada AND t.codigo=$5 AND e.codigo='FINALIZADA'
+        AND (EXISTS (SELECT 1 FROM reciclaje2.salida_operaciones so JOIN reciclaje2.salidas_transporte st ON st.company_id=so.company_id AND st.id=so.salida_id WHERE so.company_id=o.company_id AND so.operacion_id=o.id AND so.estado='activa' AND st.estado='finalizada') OR (o.detalles #>> '{confirmacion_comercial,origen}'='directa' AND (o.detalles #> '{confirmacion_comercial,aplazada}'='true'::jsonb OR o.detalles #>> '{confirmacion_comercial,estado}'='pendiente_automatica')))
         AND (o.detalles #> '{confirmacion_comercial,confirmada}') IS DISTINCT FROM 'true'::jsonb
         AND ($4='' OR concat_ws(' ',o.referencia,s.nombre) ILIKE '%'||$4||'%')
     ), page AS (SELECT id,created_at FROM eligible ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3)
@@ -49,9 +50,9 @@ export function commercialConfirmationService(pool) {
     if(tipo==='COMPRA'&&page.items.length){const info=await purchaseFinancials(pool,company,page.items.map(x=>x.id));for(const item of page.items)item.confirmacion_finanzas=info.find(x=>x.operacion_id===item.id)??null;}
     return page;
   }
-  async function confirm(company,user,operationId,eventId,input,purchase=false) {
+  async function confirm(company,user,operationId,eventId,input,purchase=false,automatic=false) {
     requireUuid(company,'Empresa');requireUuid(operationId,'Operación');requireUuid(eventId,'Evento');
-    if(user?.role!=='admin')throw httpError(403,'Solo un administrador puede confirmar comercialmente una venta.');
+    if(!automatic&&user?.role!=='admin')throw httpError(403,'Solo un administrador puede confirmar comercialmente una venta.');
     requireUuid(user.id??user.user_id,'Usuario');
     if(user.company_id&&user.company_id!==company)throw httpError(403,'La sesión no corresponde a esta empresa.');
     const data={...validateCommercialConfirmation(input,purchase),usuario_id:user.id??user.user_id,operacion_id:operationId};
@@ -71,11 +72,18 @@ export function commercialConfirmationService(pool) {
         LEFT JOIN reciclaje2.socios s ON s.company_id=o.company_id AND s.id=o.socio_id LEFT JOIN reciclaje2.monedas m ON m.id=o.moneda_id
         WHERE o.company_id=$1 AND o.id=$2 FOR UPDATE OF o`,[company,operationId])).rows[0];
       if(!op||op.eliminada||op.tipo_codigo!==(purchase?'COMPRA':'VENTA')||op.etapa_codigo!=='FINALIZADA')fail(purchase?'La operación no es una compra finalizada de esta empresa.':'La operación no es una venta finalizada de esta empresa.');
+      const trip=(await c.query("SELECT EXISTS(SELECT 1 FROM reciclaje2.salida_operaciones so JOIN reciclaje2.salidas_transporte st ON st.company_id=so.company_id AND st.id=so.salida_id WHERE so.company_id=$1 AND so.operacion_id=$2 AND so.estado='activa' AND st.estado='finalizada') present",[company,operationId])).rows[0].present;
+      const marker=op.detalles?.confirmacion_comercial;
+      if(!trip&&!(marker?.origen==='directa'&&(marker.aplazada===true||marker.estado==='pendiente_automatica')))fail('Las operaciones directas históricas no requieren confirmación manual.');
       if(op.detalles?.confirmacion_comercial?.confirmada===true)fail(purchase?'La compra ya está confirmada.':'La venta ya está confirmada comercialmente.');
       if(!op.socio_id||!op.socio_nombre||!['ARS','USD'].includes(op.moneda_codigo))fail(purchase?'No se identificó el proveedor o la moneda de la compra.':'No se identificó el cliente o la moneda comercial de la venta.');
       const lines=(await c.query('SELECT * FROM reciclaje2.operacion_materiales WHERE company_id=$1 AND operacion_id=$2 ORDER BY id FOR UPDATE',[company,operationId])).rows;
       const before=scaled(op.monto,2,'Total registrado');
       if(scaled(data.monto_anterior,2,'Total anterior')!==before||lines.length!==data.lineas.length)fail('La venta cambió. Recargá el detalle antes de confirmar.');
+      if(!trip&&marker?.estado==='pendiente_automatica'){
+        if(eventId!==marker.evento_confirmacion_id)fail('La recuperación debe conservar el identificador de confirmación original.');
+        return await confirmDirect(c,company,user,op,lines,eventId,data,action);
+      }
       if(purchase)return await confirmPurchase(c,company,user,op,lines,eventId,data,action);
       let total=0n;
       const changes=lines.map(l=>{
@@ -127,16 +135,13 @@ export function commercialConfirmationService(pool) {
       }
       const physical=(await c.query(`SELECT operacion_material_id,sum(abs(cantidad)) cantidad FROM reciclaje2.movimientos_stock WHERE company_id=$1 AND operacion_id=$2 AND tipo='salida' GROUP BY operacion_material_id`,[company,operationId])).rows;
       const audit={version:1,evento_id:eventId,fecha:date,usuario_id:data.usuario_id,usuario_nombre:user.nombre??null,motivo:data.motivo,observaciones:data.observaciones,moneda_id:op.moneda_id,moneda_codigo:op.moneda_codigo,monto_anterior:op.monto,monto_definitivo:money(total),diferencia:money(total>=before?total-before:before-total),sentido:total>before?'aumenta':total<before?'disminuye':'sin_diferencias',lineas:changes.map(l=>({...l,peso_fisico_enviado:physical.find(p=>p.operacion_material_id===l.id)?.cantidad??null})),obligaciones:finances};
-      const notes=`${op.observaciones??''}${op.observaciones?'\n':''}[RECICLAJE2_CONFIRMACION_COMERCIAL_V1]\n${JSON.stringify(audit)}\n[/RECICLAJE2_CONFIRMACION_COMERCIAL_V1]`;
       for(const change of changes){const l=lines.find(l=>l.id===change.id);await c.query('SELECT reciclaje2.upsert_operacion_material($1,$2,$3,$4,$5,$6,$7,$8)',[l.id,company,operationId,l.material_id,change.cantidad,change.precio_unitario,change.subtotal,l.observaciones]);}
-      const details={...op.detalles,confirmacion_comercial:{confirmada:true,fecha:date,usuario_id:data.usuario_id,evento_id:eventId}};
-      await c.query('SELECT reciclaje2.upsert_operacion($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb)',[op.id,company,op.tipo_operacion_id,op.etapa_operacion_id,op.socio_id,op.grupo_transporte_id,op.grupo_dinero_id,op.transportista_id,op.deposito_id,op.direccion,op.ubicacion,money(total),op.moneda_id,op.tipo_cambio,money(base),op.forma_pago_id,op.referencia,op.descripcion,notes,JSON.stringify(details)]);
-      const result={operacion:(await c.query('SELECT reciclaje2.obtener_operacion($1,$2) data',[company,operationId])).rows[0].data,confirmacion:audit};
+      const result={operacion:await persistConfirmation(c,company,op,eventId,audit,{monto:money(total),monto_ars:money(base)}),confirmacion:audit};
       await c.query(`INSERT INTO reciclaje2.eventos_operacion(company_id,evento_id,accion,operacion_id,datos,resultado,completed_at) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,now())`,[company,eventId,ACTION,operationId,JSON.stringify(data),JSON.stringify(result)]);
       await c.query('COMMIT');return result;
     }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
   }
-  return {listarConfirmacionesPendientes:pending,confirmarVentaComercial:confirm,confirmarCompraRecibida:(...args)=>confirm(...args,true)};
+  return {finalizarDirectaConfirmada:(...args)=>finalizeDirect(pool,confirm,...args),listarConfirmacionesPendientes:pending,confirmarVentaComercial:confirm,confirmarCompraRecibida:(...args)=>confirm(...args,true)};
 }
 
 async function purchaseFinancials(c,company,ids){
@@ -169,11 +174,70 @@ async function confirmPurchase(c,company,user,op,lines,eventId,data,action){
  const date=(await c.query('SELECT now() fecha')).rows[0].fecha;
  const finance=(await purchaseFinancials(c,company,[op.id]))[0]??null;
  const audit={version:1,tipo:'COMPRA',evento_id:eventId,fecha:date,usuario_id:data.usuario_id,usuario_nombre:user.nombre??null,motivo:'Confirmación del peso recibido de compra',observaciones:data.observaciones,moneda_id:op.moneda_id,moneda_codigo:op.moneda_codigo,monto_anterior:op.monto,monto_definitivo:op.monto,lineas:changes,obligaciones:[],finanzas:finance,ajustes_inventario:adjustments};
- const notes=`${op.observaciones??''}${op.observaciones?'\n':''}[RECICLAJE2_CONFIRMACION_COMERCIAL_V1]\n${JSON.stringify(audit)}\n[/RECICLAJE2_CONFIRMACION_COMERCIAL_V1]`;
- const details={...op.detalles,confirmacion_comercial:{confirmada:true,fecha:date,usuario_id:data.usuario_id,evento_id:eventId}};
- // Purchase commercial lines, amounts, historical exchange rates and finances stay intact.
- await c.query('SELECT reciclaje2.upsert_operacion($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb)',[op.id,company,op.tipo_operacion_id,op.etapa_operacion_id,op.socio_id,op.grupo_transporte_id,op.grupo_dinero_id,op.transportista_id,op.deposito_id,op.direccion,op.ubicacion,op.monto,op.moneda_id,op.tipo_cambio,op.monto_ars,op.forma_pago_id,op.referencia,op.descripcion,notes,JSON.stringify(details)]);
- const result={operacion:(await c.query('SELECT reciclaje2.obtener_operacion($1,$2) data',[company,op.id])).rows[0].data,confirmacion:audit};
+ const result={operacion:await persistConfirmation(c,company,op,eventId,audit),confirmacion:audit};
  await c.query(`INSERT INTO reciclaje2.eventos_operacion(company_id,evento_id,accion,operacion_id,datos,resultado,completed_at) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,now())`,[company,eventId,action,op.id,JSON.stringify(data),JSON.stringify(result)]);
  await c.query('COMMIT');return result;
+}
+
+
+// One existing confirmation writer for sales, purchases and direct recovery.
+async function persistConfirmation(c,company,op,eventId,audit,commercial={}){
+ const notes=`${op.observaciones??''}${op.observaciones?'\n':''}[RECICLAJE2_CONFIRMACION_COMERCIAL_V1]\n${JSON.stringify(audit)}\n[/RECICLAJE2_CONFIRMACION_COMERCIAL_V1]`;
+ const details={...op.detalles,confirmacion_comercial:{...op.detalles?.confirmacion_comercial,confirmada:true,estado:'confirmada',automatica:audit.automatica===true,fecha:audit.fecha,usuario_id:audit.usuario_id,evento_id:eventId}};
+ const values={...op,...commercial};
+ await saveOperation(c,company,values,notes,details);
+ return (await c.query('SELECT reciclaje2.obtener_operacion($1,$2) data',[company,op.id])).rows[0].data;
+}
+async function saveOperation(c,company,op,notes,details){
+ await c.query('SELECT reciclaje2.upsert_operacion($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb)',[op.id,company,op.tipo_operacion_id,op.etapa_operacion_id,op.socio_id,op.grupo_transporte_id,op.grupo_dinero_id,op.transportista_id,op.deposito_id,op.direccion,op.ubicacion,op.monto,op.moneda_id,op.tipo_cambio,op.monto_ars,op.forma_pago_id,op.referencia,op.descripcion,notes,JSON.stringify(details)]);
+}
+async function confirmDirect(c,company,user,op,lines,eventId,data,action){
+ // Auto-confirmation/recovery only accepts the unchanged finalized commercial values.
+ for(const l of lines){const i=data.lineas.find(x=>x.id===l.id);if(!i||scaled(i.cantidad,3,'Peso confirmado')!==scaled(l.cantidad,3,'Peso registrado')||scaled(i.cantidad_anterior,3,'Peso anterior')!==scaled(l.cantidad,3,'Peso registrado')||scaled(i.precio_unitario,2,'Precio confirmado')!==scaled(l.precio_unitario,2,'Precio registrado')||scaled(i.precio_anterior,2,'Precio anterior')!==scaled(l.precio_unitario,2,'Precio registrado'))fail('La recuperación automática no permite cambiar valores de la operación.');}
+ const detail=(await c.query('SELECT reciclaje2.obtener_operacion($1,$2) data',[company,op.id])).rows[0].data;
+ const date=(await c.query('SELECT now() fecha')).rows[0].fecha;
+ const physicalFor=id=>{const movements=(detail.recepcion_fisica??[]).filter(m=>m.operacion_material_id===id&&m.tipo===(detail.tipo.codigo==='COMPRA'?'entrada':'salida'));return movements.length?movements.reduce((sum,m)=>sum+Math.abs(Number(m.cantidad)),0):null;};
+ const audit={version:1,automatica:true,finanzas:op.tipo_codigo==='COMPRA'?(await purchaseFinancials(c,company,[op.id]))[0]??null:null,tipo:op.tipo_codigo,evento_id:eventId,fecha:date,usuario_id:data.usuario_id,usuario_nombre:user.nombre??null,motivo:data.motivo,observaciones:data.observaciones,moneda_id:op.moneda_id,moneda_codigo:op.moneda_codigo,monto_anterior:op.monto,monto_definitivo:op.monto,diferencia:'0.00',sentido:'sin_diferencias',obligaciones:[],lineas:lines.map(l=>({id:l.id,material_id:l.material_id,cantidad_anterior:l.cantidad,cantidad:l.cantidad,precio_anterior:l.precio_unitario,precio_unitario:l.precio_unitario,subtotal_anterior:l.subtotal,subtotal:l.subtotal,...(op.tipo_codigo==='COMPRA'?{peso_fisico_registrado:physicalFor(l.id)}:{peso_fisico_enviado:physicalFor(l.id)})}))};
+ const result={operacion:await persistConfirmation(c,company,op,eventId,audit),confirmacion:audit};
+ const rootId=op.detalles.confirmacion_comercial.evento_finalizacion_id;
+ const root=(await c.query('SELECT resultado FROM reciclaje2.eventos_operacion WHERE company_id=$1 AND evento_id=$2',[company,rootId])).rows[0];
+ if(root)await c.query('UPDATE reciclaje2.eventos_operacion SET resultado=$3::jsonb WHERE company_id=$1 AND evento_id=$2',[company,rootId,JSON.stringify({...root.resultado,operacion:{...root.resultado.operacion,detalles:result.operacion.detalles,observaciones:result.operacion.observaciones},confirmacion:audit})]);
+ await c.query(`INSERT INTO reciclaje2.eventos_operacion(company_id,evento_id,accion,operacion_id,datos,resultado,completed_at) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,now())`,[company,eventId,action,op.id,JSON.stringify(data),JSON.stringify(result)]);
+ await c.query('COMMIT');return result;
+}
+async function finalizeDirect(pool,confirm,company,user,eventId,action,payload){
+ requireUuid(company,'Empresa');requireUuid(eventId,'Evento');requireUuid(user?.id??user?.user_id,'Usuario');
+ if(user.company_id&&user.company_id!==company)throw httpError(403,'La sesión no corresponde a esta empresa.');
+ if(!['finalizar_compra_directa','finalizar_venta_directa'].includes(action))throw httpError(400,'Acción directa no válida.');
+ if(payload.validar_mas_adelante!==undefined&&typeof payload.validar_mas_adelante!=='boolean')throw httpError(400,'La decisión de validación debe ser booleana.');
+ const c=await pool.connect();let result,detail;
+ try{
+  await c.query('BEGIN');
+  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,20))',[company+':'+eventId]);
+  const existing=(await c.query('SELECT * FROM reciclaje2.eventos_operacion WHERE company_id=$1 AND evento_id=$2',[company,eventId])).rows[0];
+  if(existing){
+   const equal=(await c.query('SELECT $1::jsonb=$2::jsonb AS equal',[JSON.stringify(existing.datos),JSON.stringify(payload)])).rows[0].equal;
+   if(existing.accion!==action||!equal||!existing.completed_at)fail('evento_id ya utilizado con datos diferentes o incompleto');
+   result=existing.resultado;
+  }else{
+   result=(await c.query('SELECT reciclaje2.orquestar_operacion($1,$2,$3,$4::jsonb) data',[company,eventId,action,JSON.stringify(payload)])).rows[0].data;
+   const op=(await c.query('SELECT * FROM reciclaje2.operaciones WHERE company_id=$1 AND id=$2 FOR UPDATE',[company,payload.operacion_id])).rows[0];
+   if(!op)fail('No se encontró la operación finalizada.');
+   const finalDetail=(await c.query('SELECT reciclaje2.obtener_operacion($1,$2) data',[company,op.id])).rows[0].data;
+   const values={monto_anterior:Number(op.monto),motivo:'Confirmación automática de operación directa al finalizar',observaciones:'',lineas:finalDetail.materiales.map(l=>({id:l.operacion_material_id,cantidad:String(l.cantidad),cantidad_anterior:Number(l.cantidad),precio_unitario:String(l.precio_unitario),precio_anterior:Number(l.precio_unitario)}))};
+   const marker={confirmada:false,origen:'directa',aplazada:payload.validar_mas_adelante===true,estado:payload.validar_mas_adelante===true?'aplazada':'pendiente_automatica',evento_finalizacion_id:eventId,evento_confirmacion_id:uuidFor(eventId,'confirmacion'),usuario_id:user.id??user.user_id,datos_confirmacion:values};
+   await saveOperation(c,company,op,op.observaciones,{...op.detalles,confirmacion_comercial:marker});
+   result={...result,operacion:{...result.operacion,detalles:{...op.detalles,confirmacion_comercial:marker}}};
+   await c.query('UPDATE reciclaje2.eventos_operacion SET resultado=$3::jsonb WHERE company_id=$1 AND evento_id=$2',[company,eventId,JSON.stringify(result)]);
+  }
+  detail=(await c.query('SELECT reciclaje2.obtener_operacion($1,$2) data',[company,payload.operacion_id])).rows[0].data;
+  await c.query('COMMIT');
+ }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+ // Finalization is already committed. Only confirmation is recoverable from here.
+ const marker=detail.detalles?.confirmacion_comercial;
+ if(marker?.origen!=='directa'||marker.aplazada||marker.confirmada)return {...result,operacion:{...result.operacion,detalles:detail.detalles,observaciones:detail.observaciones}};
+ try{
+  const confirmed=await confirm(company,user,payload.operacion_id,marker.evento_confirmacion_id,marker.datos_confirmacion,detail.tipo.codigo==='COMPRA',true);
+  return {...result,operacion:{...result.operacion,detalles:confirmed.operacion.detalles,observaciones:confirmed.operacion.observaciones},confirmacion:confirmed.confirmacion};
+ }catch(e){return {...result,confirmacion_pendiente:true,confirmacion_error:e.message,operacion:{...result.operacion,detalles:detail.detalles,observaciones:detail.observaciones}};}
 }
