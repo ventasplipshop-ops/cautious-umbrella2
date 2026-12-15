@@ -1,3 +1,4 @@
+import {CONVERSION_ACTION,usdFromArs} from './sale-debt-usd.js';
 import { createHash } from 'node:crypto';
 import { httpError, requireUuid } from '../http.js';
 
@@ -102,10 +103,10 @@ export function commercialConfirmationService(pool) {
         const {rows}=await c.query(`SELECT to_jsonb(reciclaje2.upsert_finanza($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)) data`,[f.id,company,f.operacion_id,f.tipo,f.responsable_tipo,f.responsable_nombre,f.concepto,money(amount),f.moneda_id,f.tipo_cambio,f.fecha_emision,f.fecha_vencimiento,state,f.observaciones]);
         finances.push({id:f.id,tipo:f.tipo,moneda_id:f.moneda_id,anterior:previous,nuevo:rows[0].data.monto_original,estado:state});
       };
-      const createFinance=async(type,amount)=>{
-        const payload={tipo:type,operacion_id:operationId,responsable_tipo:'socio',responsable_id:op.socio_id,concepto:type==='por_pagar'?'Exceso cobrado tras confirmación comercial de venta':'Diferencia por confirmación comercial de venta',monto_original:money(amount),moneda_id:op.moneda_id,tipo_cambio:op.tipo_cambio,observaciones:`Confirmación comercial ${eventId}, venta ${operationId}. No registra movimiento de Caja.`};
+      const createFinance=async(type,amount,currency=op.moneda_id,exchangeRate=op.tipo_cambio)=>{
+        const payload={tipo:type,operacion_id:operationId,responsable_tipo:'socio',responsable_id:op.socio_id,concepto:type==='por_pagar'?'Exceso cobrado tras confirmación comercial de venta':'Diferencia por confirmación comercial de venta',monto_original:money(amount),moneda_id:currency,tipo_cambio:exchangeRate,observaciones:`Confirmación comercial ${eventId}, venta ${operationId}. No registra movimiento de Caja.`};
         const result=(await c.query('SELECT reciclaje2.orquestar_finanzas($1,$2,$3,$4::jsonb) data',[company,uuidFor(eventId,type),'crear_obligacion',JSON.stringify(payload)])).rows[0].data;
-        finances.push({id:result.finanza.id,tipo:type,moneda_id:op.moneda_id,anterior:null,nuevo:result.finanza.monto_original,estado:'pendiente'});
+        finances.push({id:result.finanza.id,tipo:type,moneda_id:currency,anterior:null,nuevo:result.finanza.monto_original,estado:'pendiente'});
       };
       if(total!==before){
         const liquidations=(await c.query(`SELECT * FROM reciclaje2.hechos_dinero WHERE company_id=$1 AND operacion_id=$2 AND tipo='liquidacion_operacion' ORDER BY id`,[company,operationId])).rows;
@@ -116,7 +117,24 @@ export function commercialConfirmationService(pool) {
         const initial=before-pendingAmount;
         const related=(await c.query(`SELECT * FROM reciclaje2.finanzas WHERE company_id=$1 AND operacion_id=$2 AND hecho_dinero_id=$3 ORDER BY id FOR UPDATE`,[company,operationId,l.id])).rows;
         if(related.length!==(pendingAmount>0n?1:0))fail('Existen obligaciones múltiples o falta la obligación original; no se puede distribuir esta corrección automáticamente.');
-        const f=related[0];let applied=0n;
+        const f=related[0];
+        const conversions=(await c.query('SELECT resultado FROM reciclaje2.eventos_operacion WHERE company_id=$1 AND operacion_id=$2 AND accion=$3 AND completed_at IS NOT NULL',[company,operationId,CONVERSION_ACTION])).rows;
+        if(conversions.length>1)fail('La conversión de deuda no es inequívoca.');
+        const conversion=conversions[0]?.resultado?.conversion;
+        if(conversion){
+          if(!f||f.id!==conversion.finanza_id||conversion.liquidacion_id!==l.id||conversion.moneda_original_id!==op.moneda_id||f.moneda_id!==conversion.moneda_destino_id||f.tipo!=='por_cobrar'||f.responsable_tipo!=='socio'||f.responsable_id!==op.socio_id||f.estado==='anulada'||scaled(conversion.importe_original_ars,2,'Pendiente ARS')!==pendingAmount||scaled(f.monto_original,2,'Deuda USD')!==scaled(conversion.importe_usd,2,'Deuda fijada'))fail('La deuda convertida fue modificada o no coincide con la liquidación original.');
+          const agreed=scaled(conversion.cotizacion,6,'Cotización acordada');if(agreed<=0n)fail('Cotización de deuda no válida.');
+          const applied=scaled((await c.query("SELECT COALESCE(sum(monto_aplicado),0) aplicado FROM reciclaje2.hechos_dinero WHERE company_id=$1 AND finanza_id=$2 AND tipo='cobro'",[company,f.id])).rows[0].aplicado,2,'Cobros USD históricos');
+          if(applied>scaled(conversion.importe_usd,2,'Deuda original USD'))fail('Los cobros superan la obligación original.');
+          const required=usdFromArs(total>initial?total-initial:0n,agreed),target=required>applied?required:applied;
+          if(target!==scaled(f.monto_original,2,'Deuda USD')){
+            if((await c.query('SELECT id FROM reciclaje2.finanza_vencimientos WHERE company_id=$1 AND finanza_id=$2 FOR UPDATE',[company,f.id])).rows.length)fail('La obligación tiene vencimientos; se requiere revisar el plan antes de confirmar.');
+            await saveFinance(f,target>0n?target:scaled(f.monto_original,2,'Deuda USD'),target===0n?'anulada':target===applied?'saldada':applied>0n?'parcial':'pendiente');
+          }
+          if(applied>required)await createFinance('por_pagar',applied-required,f.moneda_id,conversion.cotizacion);
+          if(total<initial)await createFinance('por_pagar',initial-total);
+        }else{
+        let applied=0n;
         if(f){
           if(f.tipo!=='por_cobrar'||f.moneda_id!==op.moneda_id||f.responsable_tipo!=='socio'||f.responsable_id!==op.socio_id||f.estado==='anulada'||scaled(f.monto_original,2,'Obligación')!==pendingAmount)fail('La obligación original fue modificada o no corresponde inequívocamente al cliente y moneda de la venta.');
           applied=scaled((await c.query(`SELECT COALESCE(sum(monto_aplicado),0) aplicado FROM reciclaje2.hechos_dinero WHERE company_id=$1 AND finanza_id=$2 AND tipo='cobro'`,[company,f.id])).rows[0].aplicado,2,'Cobros históricos');
@@ -132,6 +150,7 @@ export function commercialConfirmationService(pool) {
           }
         }else if(total>collected)await createFinance('por_cobrar',total-collected);
         if(total<collected)await createFinance('por_pagar',collected-total);
+        }
       }
       const physical=(await c.query(`SELECT operacion_material_id,sum(abs(cantidad)) cantidad FROM reciclaje2.movimientos_stock WHERE company_id=$1 AND operacion_id=$2 AND tipo='salida' GROUP BY operacion_material_id`,[company,operationId])).rows;
       const audit={version:1,evento_id:eventId,fecha:date,usuario_id:data.usuario_id,usuario_nombre:user.nombre??null,motivo:data.motivo,observaciones:data.observaciones,moneda_id:op.moneda_id,moneda_codigo:op.moneda_codigo,monto_anterior:op.monto,monto_definitivo:money(total),diferencia:money(total>=before?total-before:before-total),sentido:total>before?'aumenta':total<before?'disminuye':'sin_diferencias',lineas:changes.map(l=>({...l,peso_fisico_enviado:physical.find(p=>p.operacion_material_id===l.id)?.cantidad??null})),obligaciones:finances};

@@ -18,6 +18,7 @@ export function generateInternalCode(entity, now = new Date(), randomBytes = cry
 
 export function prepareMasterData(entity, id, input) {
   const data = { ...input };
+  if(entity==='material'&&data.metadata){data.metadata={...data.metadata};delete data.metadata._sincronizacion_materiales_v1;delete data.metadata._migracion_catalogos_sucursal_v1;}
   if (id == null) data.codigo = generateInternalCode(entity);
   return data;
 }

@@ -1,3 +1,4 @@
+import companyCatalogs from './routers/company-catalogs.js';
 import companyTransfers from './routers/company-transfers.js';
 import { Router } from "express";
 import { authenticateLocal } from "./middleware/auth.js";
@@ -11,6 +12,7 @@ import storage from "./storage.js";
 const router=Router();
 router.use("/auth",auth);
 router.use(authenticateLocal);
+router.use(companyCatalogs);
 router.use("/socios",socios); router.use("/transportistas",transportistas); router.use("/materiales",materiales); router.use("/depositos",depositos); router.use("/precios",precios); router.use("/catalogos",catalogos);
 router.use("/operaciones/acciones",operacionesActions); router.use("/operaciones",ajustesOperacion); router.use("/operaciones",operacionesRead); router.use("/salidas",salidas);
 router.use("/dinero",dinero); router.use("/caja",caja); router.use("/resumen-operativo",resumen);

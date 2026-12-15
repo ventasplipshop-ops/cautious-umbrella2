@@ -1,3 +1,4 @@
+import {validateNewExpenses} from '../expense-categories.js';
 import { createHash } from 'node:crypto';
 import { httpError, requireUuid, requireObject } from '../http.js';
 const KEY = 'devoluciones_materiales';
@@ -184,6 +185,7 @@ export function materialReturnsService(db) {
                 await c.query('COMMIT');
                 return result;
             }
+            await validateNewExpenses(c, company, data.gastos ?? []);
             const trip = await one(c, 'SELECT * FROM reciclaje2.salidas_transporte WHERE company_id=$1 AND id=$2 FOR UPDATE', [company, data.salida_id]);
             if (!trip)
                 fail('No se encontró el viaje.');

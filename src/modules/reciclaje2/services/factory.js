@@ -1,3 +1,6 @@
+import {expenseCatalog,expensePresentation,validateNewExpenses} from '../expense-categories.js';
+import {saleDebtUsdService} from './sale-debt-usd.js';
+import { companyCatalogsService } from './company-catalogs.js';
 import { companyTransfersService } from './company-transfers.js';
 import { materialReturnsService } from './material-returns.js';
 import { commercialConfirmationService } from './commercial-confirmation.js';
@@ -28,4 +31,25 @@ export const calls = {
   inventarioAccion: "SELECT reciclaje2.orquestar_inventario($1,$2,$3,$4::jsonb) AS data",
   finanzasAccion: "SELECT reciclaje2.orquestar_finanzas($1,$2,$3,$4::jsonb) AS data"
 };
-export function createSqlService(db) { return {...companyTransfersService(db),...materialReturnsService(db),...commercialConfirmationService(db),...Object.fromEntries(Object.entries(calls).map(([name,text])=>[name,async(...params)=>{const {rows}=await db.query(text,params);return rows[0]?.data??null;} ]))}; }
+export function createSqlService(db) {
+ const service={...saleDebtUsdService(db),...companyCatalogsService(db),...companyTransfersService(db),...materialReturnsService(db),...commercialConfirmationService(db),...Object.fromEntries(Object.entries(calls).map(([name,text])=>[name,async(...params)=>{const {rows}=await db.query(text,params);return rows[0]?.data??null;}]))};
+ async function expenseCommand(name,params,expenses){
+  const [company,eventId]=params,c=await db.connect();
+  try{
+   await c.query('BEGIN');
+   const money=name==='dinero';
+   await c.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,${money?0:20}))`,[company+':'+eventId]);
+   const old=await c.query(money?'SELECT id FROM reciclaje2.hechos_dinero WHERE company_id=$1 AND evento_id=$2':'SELECT id FROM reciclaje2.eventos_operacion WHERE company_id=$1 AND evento_id=$2',[company,eventId]);
+   if(!old.rows.length)await validateNewExpenses(c,company,expenses);
+   const result=(await c.query(calls[name],params)).rows[0]?.data??null;
+   await c.query('COMMIT');return result;
+  }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
+ }
+ return {...service,
+  catalogos:async company=>expenseCatalog(company,await service.catalogos(company)),
+  listarGastos:async(...args)=>expensePresentation(await service.listarGastos(...args)),
+  listarCaja:async(...args)=>expensePresentation(await service.listarCaja(...args)),
+  dinero:(...args)=>['gasto','gasto_pendiente'].includes(args[2])?expenseCommand('dinero',args,[{...args[3],evento_id:args[1]}]):service.dinero(...args),
+  operacion:(...args)=>args[2]==='finalizar_salida'?expenseCommand('operacion',args,args[3]?.gastos??[]):service.operacion(...args),
+ };
+}

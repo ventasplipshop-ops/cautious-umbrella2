@@ -27,6 +27,10 @@ ajustesOperacion.post("/:operacion_id/confirmacion-compra",asyncHandler(async(q,
   const c=command(q.body,["confirmar_recepcion_compra"]);
   r.json(await sql.confirmarCompraRecibida(q.companyId,q.auth,q.params.operacion_id,c.eventoId,c.datos));
 }));
+ajustesOperacion.post('/:operacion_id/fijar-deuda-usd',asyncHandler(async(q,r)=>{
+ const c=command(q.body,['fijar_deuda_usd']);
+ r.json(await sql.fijarDeudaVentaUsd(q.companyId,q.auth,q.params.operacion_id,c.eventoId,c.datos));
+}));
 export const dinero=actions(sql.dinero,["entrega","devolucion","justificacion_operacion","gasto","gasto_pendiente","cobro","pago","diferencia","ajuste","liquidacion_operacion","pago_fisico_operacion","vuelto_recibido"]);
 export const inventario=actions(sql.inventarioAccion,["ajuste","transferencia","transformacion"]);
 export const finanzas=actions(sql.finanzasAccion,["crear_obligacion","definir_plan_pago","modificar_plan_pago","anular_obligacion"]);

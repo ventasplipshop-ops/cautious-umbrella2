@@ -2,7 +2,7 @@
 export const MULTICOMPANY_ENABLED = process.env.RECICLAJE2_MULTICOMPANY_ENABLED === 'true';
 export const COMPANY_ID = (process.env.RECICLAJE2_PRINCIPAL_COMPANY_ID ?? "11111111-1111-1111-1111-111111111111").trim().toLowerCase();
 export const SUCURSAL_COMPANY_ID = MULTICOMPANY_ENABLED ? process.env.RECICLAJE2_SUCURSAL_COMPANY_ID?.trim().toLowerCase() : null;
-export const COMPANIES = [{id:COMPANY_ID,nombre:'Principal'},...(MULTICOMPANY_ENABLED?[{id:SUCURSAL_COMPANY_ID,nombre:'Sucursal'}]:[])];
+export const COMPANIES = [{id:COMPANY_ID,nombre:process.env.RECICLAJE2_PRINCIPAL_COMPANY_NAME?.trim()||'Principal'},...(MULTICOMPANY_ENABLED?[{id:SUCURSAL_COMPANY_ID,nombre:process.env.RECICLAJE2_SUCURSAL_COMPANY_NAME?.trim()||'Sucursal'}]:[])];
 function membership(prefix){
  const companies=(process.env[`${prefix}_COMPANY_IDS`]??COMPANY_ID).split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
  return {company_ids:[...new Set(companies)],default_company_id:process.env[`${prefix}_DEFAULT_COMPANY_ID`]?.trim().toLowerCase()??(companies.includes(COMPANY_ID)?COMPANY_ID:companies[0])};

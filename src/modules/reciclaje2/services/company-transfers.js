@@ -1,3 +1,5 @@
+import {mappedMaterial} from './material-correspondence.js';
+import {principalWarehouse} from './company-catalogs.js';
 import { createHash } from 'node:crypto';
 import { httpError, requireObject, requireUuid } from '../http.js';
 import { materialReturnsService } from './material-returns.js';
@@ -27,17 +29,7 @@ export function normalizeTransfer(company,input){
  if(new Set(lineas.map(l=>l.material_origen_id)).size!==lineas.length)throw httpError(400,'No se puede repetir un material de origen.');
  return {empresa_origen_id:company,empresa_destino_id:input.empresa_destino_id,deposito_origen_id:input.deposito_origen_id,deposito_destino_id:input.deposito_destino_id,lineas,observaciones:note(input.observaciones)};
 }
-// Only persistent migration metadata establishes a correspondence. Never use names/codes.
-export function mappedMaterial(source,destinations,sourceCompany,destinationCompany){
- const key='_migracion_catalogos_sucursal_v1';
- const candidates=destinations.filter(d=>{
-  const a=d.metadata?.[key],b=source.metadata?.[key];
-  return (a?.version===1&&a.entidad==='material'&&a.empresa_origen===sourceCompany&&a.empresa_destino===destinationCompany&&a.destino_id===d.id&&a.original?.id===source.id&&a.original.company_id===sourceCompany)
-   ||(b?.version===1&&b.entidad==='material'&&b.empresa_origen===destinationCompany&&b.empresa_destino===sourceCompany&&b.destino_id===source.id&&b.original?.id===d.id&&b.original.company_id===destinationCompany);
- });
- if(candidates.length>1)fail('Hay correspondencias de material ambiguas; deben revisarse.');
- return candidates[0]?.id??null;
-}
+export {mappedMaterial} from './material-correspondence.js';
 const canon=value=>value&&typeof value==='object'?Array.isArray(value)?value.map(canon):Object.fromEntries(Object.keys(value).sort().map(k=>[k,canon(value[k])])):value;
 const equal=(a,b)=>JSON.stringify(canon(a))===JSON.stringify(canon(b));
 export function companyTransfersService(db){
@@ -64,10 +56,11 @@ export function companyTransfersService(db){
  async function create(company,user,id,input){requireUuid(id,'Traslado');const data=normalizeTransfer(company,input),companies=[company,data.empresa_destino_id];access(company,user,companies[1]);const request={...data,usuario_id:user.id};
   return transaction(async c=>{
    await lockPair(c,id,companies);const previous=await pair(c,companies,id,ACTION);if(previous){if(!equal(previous.datos,request))fail('El traslado ya existe con otros datos o responsable.');return previous.resultado;}
+   const pa=await principalWarehouse(c,company),pb=await principalWarehouse(c,companies[1]);if(data.deposito_origen_id!==pa.id||data.deposito_destino_id!==pb.id)fail('El traslado debe utilizar los depósitos principales de ambas empresas.');
    const [a,b]=await depots(c,data,true),ids=[...new Set(data.lineas.flatMap(l=>[l.material_origen_id,l.material_destino_id]))];
-   const materials=(await c.query('SELECT id,company_id,nombre,unidad,activo,metadata FROM reciclaje2.materiales WHERE id=ANY($1::uuid[]) ORDER BY company_id,id FOR SHARE',[ids])).rows;
-   const destinations=(await c.query('SELECT id,company_id,nombre,unidad,activo,metadata FROM reciclaje2.materiales WHERE company_id=$1 AND activo ORDER BY id FOR SHARE',[companies[1]])).rows;
-   const lines=data.lineas.map(l=>{const s=materials.find(m=>m.id===l.material_origen_id&&m.company_id===company&&m.activo),d=destinations.find(m=>m.id===l.material_destino_id);if(!s||!d)fail('Material inactivo o ajeno a la empresa correspondiente.');if(!unit(s.unidad)||unit(s.unidad)!==unit(d.unidad))fail('Las unidades de origen y destino deben coincidir; no se convierten cantidades.');const mapped=mappedMaterial(s,destinations,company,companies[1]);if(mapped&&mapped!==d.id)fail('El destino no coincide con la correspondencia persistida del material.');return {...l,material_origen:s.nombre,material_destino:d.nombre,unidad:s.unidad,correspondencia:mapped?'migracion':'seleccion_administrativa'};});
+   const materials=(await c.query('SELECT id,company_id,codigo,nombre,unidad,activo FROM reciclaje2.materiales WHERE id=ANY($1::uuid[]) ORDER BY company_id,id FOR SHARE',[ids])).rows;
+   const destinations=(await c.query('SELECT id,company_id,codigo,nombre,unidad,activo FROM reciclaje2.materiales WHERE company_id=$1 AND activo ORDER BY id FOR SHARE',[companies[1]])).rows;
+   const lines=data.lineas.map(l=>{const s=materials.find(m=>m.id===l.material_origen_id&&m.company_id===company&&m.activo),d=destinations.find(m=>m.id===l.material_destino_id);if(!s||!d)fail('Material inactivo o ajeno a la empresa correspondiente.');if(!unit(s.unidad)||unit(s.unidad)!==unit(d.unidad))fail('Las unidades de origen y destino deben coincidir; no se convierten cantidades.');const mapped=mappedMaterial(s,destinations,company,companies[1]);if(!mapped||mapped!==d.id)throw httpError(422,'Este material no está sincronizado con la empresa destino. Sincronízalo desde el módulo Materiales antes de continuar');return {...l,material_origen:s.nombre,material_destino:d.nombre,unidad:s.unidad,correspondencia:'codigo'};});
    const outgoing=lines.map(l=>({company,depot:a.id,material:l.material_origen_id,cantidad:l.cantidad})),incoming=lines.map(l=>({company:companies[1],depot:b.id,material:l.material_destino_id,cantidad:l.cantidad}));
    await stockLocks(c,[...outgoing,...incoming]);await enough(c,outgoing);
    const result={id,referencia:`TR-${id}`,fecha:(await one(c,'SELECT now() fecha')).fecha,empresa_origen_id:company,empresa_destino_id:companies[1],empresa_origen:user.companies.find(x=>x.id===company).nombre,empresa_destino:user.companies.find(x=>x.id===companies[1]).nombre,deposito_origen_id:a.id,deposito_destino_id:b.id,deposito_origen:a.nombre,deposito_destino:b.nombre,usuario_id:user.id,usuario_nombre:user.nombre??'',observaciones:data.observaciones,lineas:lines,movimientos:[]};
@@ -93,10 +86,11 @@ export function companyTransfersService(db){
   });
  }
  async function catalog(company,user,target,depot){const companies=access(company,user,target);requireUuid(target,'Empresa destino');if(target===company)throw httpError(400,'Utilizá el traslado interno.');if(depot)requireUuid(depot,'Depósito origen');return transaction(async c=>{
-  const from=(await c.query('SELECT id,nombre,unidad,metadata FROM reciclaje2.materiales WHERE company_id=$1 AND activo ORDER BY nombre,id',[company])).rows,to=(await c.query('SELECT id,nombre,unidad,metadata FROM reciclaje2.materiales WHERE company_id=$1 AND activo ORDER BY nombre,id',[target])).rows;
-  const deposits=(await c.query('SELECT id,nombre FROM reciclaje2.depositos WHERE company_id=$1 AND activo ORDER BY nombre,id',[target])).rows;
+  const origin=await principalWarehouse(c,company),destination=await principalWarehouse(c,target);depot=origin.id;
+  const from=(await c.query('SELECT id,codigo,nombre,unidad FROM reciclaje2.materiales WHERE company_id=$1 AND activo ORDER BY nombre,id',[company])).rows,to=(await c.query('SELECT id,codigo,nombre,unidad FROM reciclaje2.materiales WHERE company_id=$1 AND activo ORDER BY nombre,id',[target])).rows;
+  const deposits=[destination];
   const inventory=(await one(c,'SELECT reciclaje2.listar_inventario($1,$2,$3,$4,$5) data',[company,depot??null,null,null,true])).data,holds=await returns.retencionesDevolucion(company,c);
-  return {empresas:companies,depositos:deposits,materiales_destino:to.map(({metadata,...m})=>m),materiales_origen:from.map(({metadata,...m})=>({...m,material_destino_id:mappedMaterial({...m,metadata},to,company,target)})),existencias:inventory.map(i=>({...i,existencia:Math.max(0,Number(i.existencia)-holds.filter(h=>h.deposito_id===i.deposito_id&&h.material_id===i.material_id).reduce((sum,h)=>sum+h.cantidad,0))}))};
+  return {empresas:companies,deposito_origen:origin,depositos:deposits,materiales_destino:to,materiales_origen:from.map(m=>({...m,material_destino_id:mappedMaterial(m,to,company,target)})),existencias:inventory.map(i=>({...i,existencia:Math.max(0,Number(i.existencia)-holds.filter(h=>h.deposito_id===i.deposito_id&&h.material_id===i.material_id).reduce((sum,h)=>sum+h.cantidad,0))}))};
  });}
  async function list(company,user,{offset=0,limit=25}={}){const companies=access(company,user).map(c=>c.id);if(!Number.isInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>100)throw httpError(400,'Paginación inválida.');
   const where="e.company_id=$1 AND e.accion=$2 AND e.completed_at IS NOT NULL AND e.datos->>'empresa_origen_id'=ANY($3::text[]) AND e.datos->>'empresa_destino_id'=ANY($3::text[])";
