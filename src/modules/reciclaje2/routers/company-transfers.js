@@ -1,0 +1,10 @@
+import { Router } from 'express';
+import sql from '../services/sql.js';
+import { asyncHandler, command, integer, requireUuid } from '../http.js';
+const router=Router();
+router.get('/catalogos',asyncHandler(async(q,r)=>r.json(await sql.catalogosTrasladoEmpresa(q.companyId,q.auth,requireUuid(q.query.empresa_destino_id,'Empresa destino'),q.query.deposito_origen_id||undefined))));
+router.get('/',asyncHandler(async(q,r)=>r.json(await sql.listarTrasladosEmpresa(q.companyId,q.auth,{offset:integer(q.query.offset,0),limit:integer(q.query.limit,25)}))));
+router.get('/:id',asyncHandler(async(q,r)=>r.json(await sql.obtenerTrasladoEmpresa(q.companyId,q.auth,requireUuid(q.params.id,'Traslado')))));
+router.post('/',asyncHandler(async(q,r)=>{const c=command(q.body,['trasladar']);r.json(await sql.crearTrasladoEmpresa(q.companyId,q.auth,c.eventoId,c.datos));}));
+router.post('/:id/revertir',asyncHandler(async(q,r)=>r.json(await sql.revertirTrasladoEmpresa(q.companyId,q.auth,requireUuid(q.params.id,'Traslado'),q.body))));
+export default router;
